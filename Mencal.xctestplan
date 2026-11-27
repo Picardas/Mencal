@@ -1,0 +1,37 @@
+{
+  "configurations" : [
+    {
+      "id" : "6F1C2D3A-4B5E-4C6D-8E7F-9A0B1C2D3E4F",
+      "name" : "Default",
+      "options" : {}
+    },
+    {
+      "id" : "7A2B3C4D-5E6F-4A7B-9C8D-0E1F2A3B4C5D",
+      "name" : "Thread Sanitizer",
+      "options" : {
+        "threadSanitizerEnabled" : true
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : {
+      "targets" : [
+        {
+          "containerPath" : "container:Mencal.xcodeproj",
+          "identifier" : "C0DE00000000000000000006",
+          "name" : "Mencal"
+        }
+      ]
+    }
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:Mencal.xcodeproj",
+        "identifier" : "C0DE00000000000000000014",
+        "name" : "MencalTests"
+      }
+    }
+  ],
+  "version" : 1
+}

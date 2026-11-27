@@ -1,0 +1,1001 @@
+import AppKit
+import CoreGraphics
+import Dispatch
+import Foundation
+import Observation
+import os
+import SwiftUI
+
+/// The menu bar item: displays the formatted date, day badge, or next event, and attaches a real
+/// `NSMenu` via `statusItem.menu` so macOS handles glide-to-open between menu extras, `Ctrl+F8`
+/// keyboard traversal, native status-bar pill highlight, and bright Liquid Glass spacing.
+/// Corner-flip alignment (left-aligned when fitting rightward, right-aligned to the button's
+/// trailing edge otherwise) is driven through public `NSMenuDelegate.confinementRect(for:on:)`.
+final class StatusItemController: NSObject, NSMenuDelegate {
+    private let ticker: DateTicker
+    private let store: CalendarStore
+    private let defaults: UserDefaults
+
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let menu = NSMenu()
+    private let hotKey: GlobalHotKey
+    private var isOpeningFromHotKey = false
+    private var isOpeningFallbackPopUp = false
+
+    private let calendarItem = NSMenuItem()
+    private let openItem = NSMenuItem()
+    private let agendaSession = MenuAgendaSession()
+    private let eventsEndSeparator = NSMenuItem.separator()
+    /// Kept so syncs that change nothing visible preserve hover, open submenus, and disclosures.
+    private var selection: DaySelection?
+    private var textFitter: TextFitter?
+    private var barImages: BarImages?
+    private var openingApp: CalendarApp?
+    private var keyBridge: CalendarKeyBridge?
+    private var opening = MenuOpeningState()
+    /// Suppresses intermediate event-item rebuilds during the calendar view's initial layout pass.
+    private var isPreparing = false
+    private var stages = OpeningStages()
+    private var signpostID = OSSignpostID.invalid
+
+    private var keyMonitor: Any?
+    private var hotKeyMonitor: Any?
+    private var terminateObserver: (any NSObjectProtocol)?
+
+    private var tickerTask: Task<Void, Never>?
+    private var defaultsTask: Task<Void, Never>?
+    private var storeTask: Task<Void, Never>?
+    private var nextEventLoadTask: Task<Void, Never>?
+    private var pendingLoadKey: NextEventLoadKey?
+    private var lastAttemptedLoadKey: NextEventLoadKey?
+    private var renderedIconDay: Int?
+    private var showingFallbackIcon = false
+
+    var attachedStatusItem: NSStatusItem { statusItem }
+    var attachedMenu: NSMenu { menu }
+    var calendarMenuItem: NSMenuItem { calendarItem }
+    var agendaEndSeparator: NSMenuItem { eventsEndSeparator }
+    var agendaSessionForTesting: MenuAgendaSession { agendaSession }
+    var hasActiveKeyMonitor: Bool { keyMonitor != nil }
+    var hasActiveHotKeyMonitor: Bool { hotKeyMonitor != nil }
+
+    private static let log = Logger(category: "StatusItemController")
+    private static let signposter = OSSignposter(subsystem: "com.picardas.Mencal", category: "Opening")
+    private static let screenMargin: CGFloat = 24
+    /// Carbon `kEventHotKeyPressed` subtype delivered on `.systemDefined` events.
+    private static let systemDefinedHotKeySubtype: Int16 = 6
+
+    init(
+        ticker: DateTicker,
+        store: CalendarStore,
+        hotKey: GlobalHotKey = GlobalHotKey(),
+        defaults: UserDefaults = .standard,
+        defaultsCenter: NotificationCenter = .default,
+        autosaveName: NSStatusItem.AutosaveName? = "MencalDate"
+    ) {
+        self.ticker = ticker
+        self.store = store
+        self.hotKey = hotKey
+        self.defaults = defaults
+        super.init()
+
+        buildMenu()
+        Self.configureStatusItem(statusItem, menu: menu, autosaveName: autosaveName)
+
+        updateLabel()
+        syncHotKey()
+
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.hotKey.unregister() }
+            } else {
+                Task { @MainActor [weak self] in self?.hotKey.unregister() }
+            }
+        }
+
+        // The title depends on the date, store events/access, and settings.
+        tickerTask = Task { [weak self, ticker] in
+            for await _ in Observations({ ticker.now }) {
+                self?.updateLabel()
+            }
+        }
+        defaultsTask = Task { [weak self] in
+            for await _ in defaultsCenter.messages(of: UserDefaults.self, for: .didChange) {
+                guard let self else { continue }
+                self.updateLabel()
+                self.syncHotKey()
+                self.syncMinuteTicks()
+            }
+        }
+        storeTask = Task { [weak self, store] in
+            for await _ in Observations({ (store.access, store.revision, store.isScreenLocked) }) {
+                self?.lastAttemptedLoadKey = nil
+                self?.updateLabel()
+            }
+        }
+    }
+
+    isolated deinit {
+        tickerTask?.cancel()
+        defaultsTask?.cancel()
+        storeTask?.cancel()
+        nextEventLoadTask?.cancel()
+        removeMenuMonitors()
+        if let terminateObserver {
+            NotificationCenter.default.removeObserver(terminateObserver)
+        }
+        hotKey.unregister()
+        menu.cancelTracking()
+        calendarItem.view = nil
+        NSStatusBar.system.removeStatusItem(statusItem)
+    }
+
+    // MARK: - Menu
+
+    private func buildMenu() {
+        menu.delegate = self
+        menu.autoenablesItems = false
+        Self.addFixedItems(
+            to: menu,
+            calendarItem: calendarItem,
+            eventsEndSeparator: eventsEndSeparator,
+            openItem: openItem,
+            target: self
+        )
+    }
+
+    static func addFixedItems(
+        to menu: NSMenu,
+        calendarItem: NSMenuItem,
+        eventsEndSeparator: NSMenuItem,
+        openItem: NSMenuItem,
+        target: AnyObject
+    ) {
+        menu.addItem(calendarItem)
+        menu.addItem(.separator())
+        menu.addItem(eventsEndSeparator)
+
+        // Named after the calendar app as each opening is prepared.
+        openItem.title = String(localized: "Open Calendar")
+        openItem.action = #selector(StatusItemController.openCalendar)
+        openItem.target = target
+        menu.addItem(openItem)
+
+        // No target: the responder chain delivers it to the app delegate.
+        menu.addItem(NSMenuItem(
+            title: String(localized: "Settings…"),
+            action: #selector(AppDelegate.showSettings(_:)),
+            keyEquivalent: ""
+        ))
+        menu.addItem(NSMenuItem(
+            title: String(localized: "Quit Mencal"),
+            action: #selector(NSApplication.terminate(_:)),
+            keyEquivalent: ""
+        ))
+    }
+
+    // MARK: - NSMenuDelegate
+
+    func confinementRect(for menu: NSMenu, on screen: NSScreen?) -> NSRect {
+        guard menu === self.menu,
+              !isOpeningFallbackPopUp,
+              let button = statusItem.button,
+              let buttonWindow = button.window,
+              let targetScreen = screen ?? buttonWindow.screen
+        else { return .zero }
+
+        let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let fallbackWidth = MonthGrid.width(
+            showWeekNumbers: defaults.bool(forKey: PrefKey.showWeekNumbers)
+        ) + CalendarMenuView.horizontalPadding * 2
+        let estimatedWidth = max(menu.size.width, calendarItem.view?.frame.width ?? 0, fallbackWidth)
+        let isRTL = button.userInterfaceLayoutDirection == .rightToLeft
+        return Self.confinementRect(
+            forAnchor: anchor,
+            menuWidth: estimatedWidth,
+            screenFrame: targetScreen.frame,
+            isRightToLeft: isRTL,
+            isOpeningFallbackPopUp: isOpeningFallbackPopUp
+        )
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === self.menu else { return }
+        apply(opening.needsUpdate())
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        guard menu === self.menu else { return }
+        // Nothing prepared yet (no `menuNeedsUpdate` call): this opening's timings start here.
+        if !opening.isPrepared { beginStages() }
+        let began = ContinuousClock.now
+        stages.mark(.willOpenBegan, at: began)
+        let interval = Self.signposter.beginInterval("menuWillOpen", id: signpostID)
+
+        // Before anything else, so the 16pt corner, gray highlight, and corner alignment apply before the first frame.
+        time(.glassCorner) { MenuGlassCorner.apply(defaults: defaults) }
+        time(.grayHighlight) { MenuGrayHighlight.apply(to: menu, defaults: defaults) }
+        applyStatusBarCornerAlignment(to: menu)
+        let effects = opening.willOpen()
+        time(.store) { store.menuWillOpen() }
+        apply(effects)
+        syncMinuteTicks()
+        installMenuMonitors()
+
+        Self.signposter.endInterval("menuWillOpen", interval)
+        stages.mark(.willOpenEnded, at: .now)
+        Self.log.debug("\(self.stages.line, privacy: .public)")
+    }
+
+    func menuHasKeyEquivalent(
+        _ menu: NSMenu,
+        for event: NSEvent,
+        target: AutoreleasingUnsafeMutablePointer<AnyObject?>,
+        action: UnsafeMutablePointer<Selector?>
+    ) -> Bool {
+        false
+    }
+
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        guard menu === self.menu else { return }
+        agendaSession.updateHighlight(to: item)
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu === self.menu else { return }
+        removeMenuMonitors()
+        agendaSession.clearHighlight()
+        let closingGeneration = opening.generation
+        apply(opening.didClose())
+        syncMinuteTicks()
+        // Release the view and this opening's items while closed, but not mid-action: closing
+        // can be triggered by clicking an event row or Join button inside the menu.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.apply(self.opening.afterClosing(generation: closingGeneration))
+        }
+    }
+
+    private func beginStages() {
+        stages = OpeningStages()
+        signpostID = Self.signposter.makeSignpostID()
+    }
+
+    private func time<T>(_ stage: OpeningStages.Stage, _ body: () -> T) -> T {
+        let name = stage.signpostName
+        let interval = Self.signposter.beginInterval(name, id: signpostID)
+        let start = ContinuousClock.now
+        defer {
+            stages.record(stage, start.duration(to: .now))
+            Self.signposter.endInterval(name, interval)
+        }
+        return body()
+    }
+
+    /// Builds the calendar view fresh for each opening so its state starts from today and its
+    /// size stays fixed for the lifetime of the opening.
+    private func prepareCalendar() {
+        if !opening.isTracking { beginStages() }
+        stages.mark(.prepareBegan, at: .now)
+        let interval = Self.signposter.beginInterval("prepareCalendar", id: signpostID)
+        defer {
+            Self.signposter.endInterval("prepareCalendar", interval)
+            stages.mark(.prepareEnded, at: .now)
+        }
+
+        time(.access) {
+            store.applyPendingChange()
+            store.refreshAccess()
+        }
+        time(.ticker) { ticker.refresh() }
+        time(.calendarApp) {
+            let app = CalendarApp.current(defaults: defaults)
+            openingApp = app
+            openItem.title = app.openTitle
+        }
+        let view = time(.hostingView) {
+            let dismiss = DismissMenuAction { [weak self] in self?.menu.cancelTracking() }
+            let showDay = ShowDayEventsAction { [weak self] in self?.showEvents(for: $0) }
+            let gestures = CalendarGestures()
+            let keyBridge = CalendarKeyBridge()
+            self.keyBridge = keyBridge
+
+            let rootView = CalendarMenuView(now: ticker.now, calendar: .autoupdatingCurrent)
+                .environment(ticker)
+                .environment(store)
+                .environment(gestures)
+                .environment(keyBridge)
+                .environment(\.dismissMenu, dismiss)
+                .environment(\.showDayEvents, showDay)
+            let view = CalendarHostingView(rootView: rootView)
+            view.gestures = gestures
+            return view
+        }
+        time(.layout) {
+            isPreparing = true
+            view.layoutSubtreeIfNeeded()
+            isPreparing = false
+        }
+        time(.fittingSize) {
+            let size = view.fittingSize
+            view.sizingOptions = []
+            view.setFrameSize(size)
+        }
+        time(.menuItem) { calendarItem.view = view }
+        time(.eventItems) {
+            textFitter = nil
+            barImages = nil
+            fitEventItems()
+        }
+
+        // If `menuNeedsUpdate` ran without an opening (an accessibility probe, say), drop the view
+        // on the next default-mode turn unless this generation already opened or was replaced.
+        let generation = opening.generation
+        RunLoop.main.perform(inModes: [.default]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.apply(self.opening.afterPreparing(generation: generation))
+            }
+        }
+    }
+
+    private func clearPreparedOpening() {
+        calendarItem.view = nil
+        keyBridge = nil
+    }
+
+    private func apply(_ effects: [MenuOpeningState.Effect]) {
+        for effect in effects {
+            switch effect {
+            case .prepare:
+                prepareCalendar()
+            case .discardView:
+                clearPreparedOpening()
+            case .releaseOpening:
+                clearPreparedOpening()
+                selection = nil
+                textFitter = nil
+                barImages = nil
+                openingApp = nil
+                agendaSession.clear(in: menu, before: eventsEndSeparator)
+                store.menuDidClose()
+            }
+        }
+    }
+
+    @objc private func openCalendar() {
+        (openingApp ?? .current(defaults: defaults)).open()
+    }
+
+    // MARK: - Event items
+
+    private func showEvents(for selection: DaySelection) {
+        if let current = self.selection, current.showsSameItems(as: selection) { return }
+        self.selection = selection
+        guard !isPreparing else { return }
+        fitEventItems()
+    }
+
+    private func fitEventItems() {
+        guard let selection, let parts = eventParts(for: selection) else {
+            return replaceEventItems(with: [])
+        }
+        let availableHeight = calendarItem.view != nil ? screen?.visibleFrame.height : nil
+        Self.fitEventItems(
+            parts: parts,
+            in: menu,
+            before: eventsEndSeparator,
+            session: agendaSession,
+            availableHeight: availableHeight
+        )
+    }
+
+    /// Inserts the selected day's agenda items before `separator` and trims upcoming lookahead
+    /// rows, then the collapsed upcoming disclosure, then selected-day rows to fit `availableHeight`.
+    static func fitEventItems(
+        parts: DayEventMenuItems.Parts,
+        in menu: NSMenu,
+        before separator: NSMenuItem,
+        session: MenuAgendaSession,
+        availableHeight: CGFloat?
+    ) {
+        let start = parts.rowsAreEvents ? parts.rows.count : 0
+        var upcomingRowsLimit = parts.totalUpcomingGroupRows
+        session.replace(
+            with: parts.items(limit: DayEventMenuItems.maxShownEvents, maxUpcomingRows: upcomingRowsLimit),
+            in: menu,
+            before: separator
+        )
+
+        func syncExpandedUpcoming() {
+            guard parts.isUpcomingExpanded, let upcomingDisclosure = parts.upcomingDisclosure else { return }
+            let visible = parts.visibleUpcomingItems(maxRows: upcomingRowsLimit)
+            session.registerExpanded(visible, for: upcomingDisclosure)
+        }
+
+        guard let availableHeight else {
+            syncExpandedUpcoming()
+            return
+        }
+        let fits = { menu.size.height <= availableHeight - screenMargin }
+        guard !fits() else {
+            syncExpandedUpcoming()
+            return
+        }
+
+        if parts.isUpcomingExpanded {
+            // Trim trailing lookahead groups first before collapsing selected-day events.
+            while upcomingRowsLimit > 0, !fits() {
+                upcomingRowsLimit -= 1
+                session.replace(
+                    with: parts.items(limit: start, maxUpcomingRows: upcomingRowsLimit),
+                    in: menu,
+                    before: separator
+                )
+            }
+        } else {
+            // Hide collapsed "Upcoming · N this week" row before dropping Today's rows.
+            session.replace(
+                with: parts.items(limit: start, includeUpcomingSection: false),
+                in: menu,
+                before: separator
+            )
+        }
+
+        guard start > 0, !fits() else {
+            syncExpandedUpcoming()
+            return
+        }
+
+        let limit = DayEventMenuItems.fittingLimit(start: start) { candidate in
+            session.replace(
+                with: parts.items(limit: candidate, maxUpcomingRows: 0, includeUpcomingSection: false),
+                in: menu,
+                before: separator
+            )
+            return fits()
+        }
+        session.replace(
+            with: parts.items(limit: limit, maxUpcomingRows: 0, includeUpcomingSection: false),
+            in: menu,
+            before: separator
+        )
+    }
+
+    private func eventParts(for selection: DaySelection) -> DayEventMenuItems.Parts? {
+        let fitter = textFitter ?? TextFitter(menuWidth: selection.width)
+        textFitter = fitter
+        let bars = barImages ?? BarImages()
+        barImages = bars
+        let app = openingApp ?? .current(defaults: defaults)
+        let upcomingExpanded = MenuAgendaSession.isUpcomingExpanded(defaults: defaults)
+        return DayEventMenuItems.parts(
+            for: selection,
+            isUpcomingExpanded: upcomingExpanded,
+            fitter: fitter,
+            bars: bars,
+            calendarApp: app,
+            target: self,
+            openEvent: #selector(openEvent(_:)),
+            openCalendar: #selector(openCalendar),
+            onOpenEvent: { [weak self, defaults] event in
+                (self?.openingApp ?? .current(defaults: defaults)).show(event)
+            },
+            onJoinMeeting: { url in
+                MeetingLinkOpener.open(url)
+            },
+            onToggleEarlier: { [weak self] disclosureItem, isExpanded, buildItems in
+                guard let self else { return }
+                self.agendaSession.toggleDisclosure(
+                    after: disclosureItem,
+                    in: self.menu,
+                    isExpanded: isExpanded,
+                    buildItems: buildItems
+                )
+            },
+            onToggleUpcoming: { [weak self, defaults] disclosureItem, isExpanded, buildItems in
+                MenuAgendaSession.setUpcomingExpanded(isExpanded, defaults: defaults)
+                guard let self else { return }
+                self.agendaSession.toggleDisclosure(
+                    after: disclosureItem,
+                    in: self.menu,
+                    isExpanded: isExpanded,
+                    buildItems: buildItems
+                )
+            }
+        )
+    }
+
+    private func replaceEventItems(with items: [NSMenuItem]) {
+        agendaSession.replace(with: items, in: menu, before: eventsEndSeparator)
+    }
+
+    /// Swaps the selected day's items, which sit just before `separator` (the events' end), and
+    /// hides the separator when there are none (no access): one separator is then enough.
+    static func replace(_ old: [NSMenuItem], with new: [NSMenuItem], in menu: NSMenu, before separator: NSMenuItem) {
+        old.forEach(menu.removeItem)
+        var index = menu.index(of: separator)
+        for item in new {
+            menu.insertItem(item, at: index)
+            index += 1
+        }
+        separator.isHidden = new.isEmpty
+    }
+
+    @objc private func openEvent(_ sender: NSMenuItem) {
+        guard let event = sender.representedObject as? CalendarEvent else { return }
+        (openingApp ?? .current(defaults: defaults)).show(event)
+    }
+
+    // MARK: - Scoped keyboard & global hotkey tracking monitors
+
+    private func installMenuMonitors() {
+        removeMenuMonitors()
+
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.handleTrackingKeyDown(event) ?? event
+        }
+
+        if hotKey.isRegistered {
+            hotKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .systemDefined) { [weak self] event in
+                guard let self,
+                      event.subtype.rawValue == Self.systemDefinedHotKeySubtype,
+                      self.opening.isTracking else {
+                    return event
+                }
+                self.menu.cancelTracking()
+                return nil
+            }
+        }
+    }
+
+    private func removeMenuMonitors() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        if let hotKeyMonitor {
+            NSEvent.removeMonitor(hotKeyMonitor)
+            self.hotKeyMonitor = nil
+        }
+    }
+
+    func handleTrackingKeyDown(_ event: NSEvent) -> NSEvent? {
+        let highlightedKind: MenuKeyRouting.HighlightedItemKind = switch menu.highlightedItem {
+        case nil: .none
+        case let item? where item.view is MenuDisclosureItemView: .disclosure
+        case let item? where item.view is EventMenuItemView || item.view is CompactUpcomingEventView: .eventRow
+        case let item?: .nativeItem(hasSubmenu: item.hasSubmenu)
+        }
+        let flags = event.modifierFlags
+        let characters = flags.contains(.option)
+            ? (event.characters ?? "")
+            : (event.charactersIgnoringModifiers ?? "")
+        let isRightToLeft = statusItem.button?.userInterfaceLayoutDirection == .rightToLeft
+        let decision = MenuKeyRouting.decide(
+            keyCode: event.keyCode,
+            characters: characters,
+            hasCommand: flags.contains(.command),
+            hasControl: flags.contains(.control),
+            hasOption: flags.contains(.option),
+            hasShift: flags.contains(.shift),
+            highlighted: highlightedKind,
+            calendarKeyboardEnabled: CalendarKeyboard.isEnabled(in: defaults),
+            zoom: keyBridge?.currentZoom ?? .month,
+            isRightToLeft: isRightToLeft
+        )
+        switch decision {
+        case .toggleDisclosure:
+            guard let disclosure = menu.highlightedItem?.view as? MenuDisclosureItemView else { return event }
+            disclosure.toggle()
+            return nil
+        case .openEvent:
+            if let row = menu.highlightedItem?.view as? EventMenuItemView {
+                row.openEvent()
+                return nil
+            }
+            if let row = menu.highlightedItem?.view as? CompactUpcomingEventView {
+                row.openEvent()
+                return nil
+            }
+            return event
+        case .sendToCalendar(let key):
+            guard let keyBridge else { return event }
+            keyBridge.send(key)
+            return nil
+        case .passToMenu:
+            return event
+        }
+    }
+
+    // MARK: - Global hotkey
+
+    private func syncHotKey() {
+        let preference = HotKeyPreference.load(from: defaults)
+        _ = hotKey.apply(preference) { [weak self] in
+            self?.handleHotKeyPressed()
+        }
+    }
+
+    private func handleHotKeyPressed() {
+        if opening.isTracking {
+            menu.cancelTracking()
+            return
+        }
+        guard !isOpeningFromHotKey else { return }
+        isOpeningFromHotKey = true
+        // Open on `.default` run-loop mode so we never block Carbon's event handler or GCD main queue
+        // while `NSMenu` runs its modal tracking loop.
+        RunLoop.main.perform(inModes: [.default]) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.openMenuFromHotKey()
+            }
+        }
+    }
+
+    /// Attaches `menu` directly to `statusItem` so AppKit handles menu-bar gliding, `Ctrl+F8`,
+    /// and status-bar pill highlight; corner-flip alignment uses `confinementRect(for:on:)`.
+    static func configureStatusItem(
+        _ statusItem: NSStatusItem,
+        menu: NSMenu,
+        autosaveName: NSStatusItem.AutosaveName? = "MencalDate"
+    ) {
+        if let autosaveName {
+            statusItem.autosaveName = autosaveName
+        }
+        statusItem.menu = menu
+        if let button = statusItem.button {
+            button.target = nil
+            button.action = nil
+            button.setAccessibilityHelp(String(localized: "Opens the calendar"))
+        }
+    }
+
+    /// Whether `button` is visible on screen and clear of the display's notch/auxiliary area.
+    static func isStatusButtonVisible(_ button: NSStatusBarButton?) -> Bool {
+        guard let button,
+              let buttonWindow = button.window,
+              let buttonScreen = buttonWindow.screen
+        else { return false }
+        let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        return isStatusButtonVisible(
+            isWindowVisible: buttonWindow.isVisible,
+            isOccluded: !buttonWindow.occlusionState.contains(.visible),
+            isHidden: button.isHidden,
+            windowHeight: buttonWindow.frame.height,
+            buttonWidth: button.frame.width,
+            anchorRect: anchor,
+            screenFrame: buttonScreen.frame,
+            auxiliaryTopRightArea: buttonScreen.auxiliaryTopRightArea
+        )
+    }
+
+    /// Pure visibility check rejecting hidden, occluded, zero-sized, off-screen, or notch-covered buttons.
+    nonisolated static func isStatusButtonVisible(
+        isWindowVisible: Bool,
+        isOccluded: Bool,
+        isHidden: Bool = false,
+        windowHeight: CGFloat,
+        buttonWidth: CGFloat,
+        anchorRect: CGRect,
+        screenFrame: CGRect,
+        auxiliaryTopRightArea: CGRect?
+    ) -> Bool {
+        guard isWindowVisible,
+              !isOccluded,
+              !isHidden,
+              windowHeight > 0,
+              buttonWidth > 0,
+              screenFrame.intersects(anchorRect)
+        else { return false }
+        if let rightArea = auxiliaryTopRightArea,
+           !rightArea.isEmpty,
+           anchorRect.minX < rightArea.minX - 1 {
+            return false
+        }
+        return true
+    }
+
+    private func openMenuFromHotKey() {
+        isOpeningFromHotKey = false
+        guard !opening.isTracking else { return }
+        if let button = statusItem.button, Self.isStatusButtonVisible(button) {
+            button.performClick(nil)
+        } else {
+            isOpeningFallbackPopUp = true
+            defer { isOpeningFallbackPopUp = false }
+            apply(opening.needsUpdate())
+            let mouseScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+            let visible = mouseScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+            let fallbackWidth = MonthGrid.width(
+                showWeekNumbers: defaults.bool(forKey: PrefKey.showWeekNumbers)
+            ) + CalendarMenuView.horizontalPadding * 2
+            let width = max(menu.size.width, calendarItem.view?.frame.width ?? fallbackWidth)
+            let origin = Self.fallbackPopUpOrigin(in: visible, calendarViewWidth: width)
+            menu.popUp(
+                positioning: nil,
+                at: origin,
+                in: nil
+            )
+        }
+    }
+
+    // MARK: - Geometry
+
+    private func applyStatusBarCornerAlignment(to menu: NSMenu) {
+        guard !isOpeningFallbackPopUp,
+              let button = statusItem.button,
+              let buttonWindow = button.window,
+              buttonWindow.frame.height > 0,
+              let targetScreen = buttonWindow.screen
+        else { return }
+
+        let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let fallbackWidth = MonthGrid.width(
+            showWeekNumbers: defaults.bool(forKey: PrefKey.showWeekNumbers)
+        ) + CalendarMenuView.horizontalPadding * 2
+        let estimatedWidth = max(menu.size.width, calendarItem.view?.frame.width ?? 0, fallbackWidth)
+        let positioningRect = MenuPopUpGeometry.statusBarPositioningRect(
+            forAnchor: anchor,
+            anchorHeight: buttonWindow.frame.height,
+            menuWidth: estimatedWidth,
+            screenFrame: targetScreen.frame,
+            isRightToLeft: button.userInterfaceLayoutDirection == .rightToLeft
+        )
+        MenuCornerAlignment.apply(to: menu, positioningRect: positioningRect, defaults: defaults)
+    }
+
+    private var screen: NSScreen? {
+        statusItem.button?.window?.screen
+            ?? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
+            ?? NSScreen.main
+    }
+
+    nonisolated static func confinementRect(
+        forAnchor anchorRect: CGRect,
+        menuWidth: CGFloat,
+        screenFrame: CGRect,
+        isRightToLeft: Bool = false,
+        isOpeningFallbackPopUp: Bool = false
+    ) -> CGRect {
+        guard !isOpeningFallbackPopUp else { return .zero }
+        return MenuPopUpGeometry.confinementRect(
+            forAnchor: anchorRect,
+            menuWidth: menuWidth,
+            screenFrame: screenFrame,
+            isRightToLeft: isRightToLeft
+        )
+    }
+
+    nonisolated static func popUpOrigin(
+        forAnchor anchorRect: CGRect,
+        in visibleFrame: CGRect,
+        menuWidth: CGFloat? = nil
+    ) -> CGPoint {
+        let width = menuWidth.flatMap { $0 > 0 ? $0 : nil } ?? MenuPopUpGeometry.fallbackMenuWidth
+        return MenuPopUpGeometry.origin(forAnchor: anchorRect, menuWidth: width, in: visibleFrame)
+    }
+
+    nonisolated static func fallbackAnchorRect(in visibleFrame: CGRect) -> CGRect {
+        CGRect(x: visibleFrame.maxX - 40, y: visibleFrame.maxY, width: 40, height: 24)
+    }
+
+    nonisolated static func fallbackPopUpOrigin(
+        in visibleFrame: CGRect,
+        calendarViewWidth: CGFloat? = nil
+    ) -> CGPoint {
+        let width = calendarViewWidth.flatMap { $0 > 0 ? $0 : nil } ?? MenuPopUpGeometry.fallbackMenuWidth
+        return MenuPopUpGeometry.fallbackOrigin(in: visibleFrame, menuWidth: width)
+    }
+
+    // MARK: - Menu bar text & minute ticks
+
+    private struct NextEventLoadKey: Equatable {
+        let interval: DateInterval
+        let revision: Int
+    }
+
+    static func todayInterval(for date: Date, calendar: Calendar = .autoupdatingCurrent) -> DateInterval {
+        let start = calendar.startOfDay(for: date)
+        let end = EventLayout.nextDay(after: start, calendar: calendar)
+        return DateInterval(start: start, end: end)
+    }
+
+    /// 18×18 template calendar icon showing `date`'s day number.
+    static func dayBadgeImage(for date: Date, calendar: Calendar = .autoupdatingCurrent) -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let day = calendar.component(.day, from: date)
+        let dayText = String(day)
+
+        let image = NSImage(size: size, flipped: false) { _ in
+            let color = NSColor.black
+            color.setStroke()
+            color.setFill()
+
+            let bodyRect = NSRect(x: 1.5, y: 1.5, width: 15, height: 13.5)
+            let bodyPath = NSBezierPath(roundedRect: bodyRect, xRadius: 2.5, yRadius: 2.5)
+            bodyPath.lineWidth = 1.25
+            bodyPath.stroke()
+
+            NSGraphicsContext.saveGraphicsState()
+            bodyPath.addClip()
+            NSRect(x: 1.5, y: 11.75, width: 15, height: 3.25).fill()
+            NSGraphicsContext.restoreGraphicsState()
+
+            for x in [5.25, 11.5] {
+                let post = NSBezierPath(
+                    roundedRect: NSRect(x: x, y: 14.5, width: 1.25, height: 2.25),
+                    xRadius: 0.6,
+                    yRadius: 0.6
+                )
+                post.fill()
+            }
+
+            let font = NSFont.monospacedDigitSystemFont(ofSize: day >= 10 ? 8.5 : 9.0, weight: .semibold)
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: color,
+            ]
+            let attributed = NSAttributedString(string: dayText, attributes: attributes)
+            let textSize = attributed.size()
+            let textOrigin = NSPoint(
+                x: bodyRect.minX + (bodyRect.width - textSize.width) / 2,
+                y: bodyRect.minY + (10.25 - textSize.height) / 2
+            )
+            attributed.draw(at: textOrigin)
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    static func accessibilityLabel(for date: Date, nextEvent: NextEventSummary? = nil) -> String {
+        let formattedDate = date.formatted(date: .complete, time: .omitted)
+        if let summary = nextEvent {
+            return String(
+                localized: "Mencal, \(summary.label), \(formattedDate)",
+                comment: "VoiceOver label for the menu bar item when showing the next event: app name, next event summary, and full date"
+            )
+        }
+        return String(
+            localized: "Mencal, \(formattedDate)",
+            comment: "VoiceOver label for the menu bar item: app name followed by the full date"
+        )
+    }
+
+    static func labelContent(
+        format: MenuBarFormat,
+        now: Date,
+        nextEvent: NextEventSummary?,
+        isScreenLocked: Bool = false,
+        locale: Locale = .autoupdatingCurrent,
+        calendar: Calendar = .autoupdatingCurrent,
+        timeZone: TimeZone = .autoupdatingCurrent
+    ) -> (text: String, accessibilityLabel: String) {
+        if format.displayMode == .nextEvent, !isScreenLocked, let nextEvent {
+            return (nextEvent.label, accessibilityLabel(for: now, nextEvent: nextEvent))
+        }
+        return (
+            format.string(for: now, locale: locale, calendar: calendar, timeZone: timeZone),
+            accessibilityLabel(for: now)
+        )
+    }
+
+    private func syncMinuteTicks() {
+        let format = MenuBarFormat(defaults: defaults)
+        ticker.setMinuteTicksEnabled(
+            MenuBarTickPolicy.shouldTickMinutes(
+                displayMode: format.displayMode,
+                isMenuTracking: opening.isTracking,
+                isScreenLocked: store.isScreenLocked
+            )
+        )
+    }
+
+    private func updateLabel() {
+        let format = MenuBarFormat(defaults: defaults)
+        let now = ticker.now
+        syncMinuteTicks()
+        store.setLiveUpdatesEnabled(format.displayMode == .nextEvent && store.access == .granted)
+
+        guard let button = statusItem.button else { return }
+        let calendar = Calendar.autoupdatingCurrent
+
+        if format.displayMode == .iconOnly {
+            cancelNextEventLoad()
+            let spoken = Self.accessibilityLabel(for: now)
+            if button.accessibilityLabel() != spoken { button.setAccessibilityLabel(spoken) }
+            let day = calendar.component(.day, from: now)
+            if button.title != "" { button.title = "" }
+            if renderedIconDay != day || button.image == nil {
+                button.image = Self.dayBadgeImage(for: now, calendar: calendar)
+                renderedIconDay = day
+                showingFallbackIcon = false
+            }
+            return
+        }
+
+        var nextEvent: NextEventSummary?
+        if format.displayMode == .nextEvent, !store.isScreenLocked, store.access == .granted {
+            let interval = Self.todayInterval(for: now, calendar: calendar)
+            if let cached = store.cachedEvents(in: interval) {
+                cancelNextEventLoad()
+                lastAttemptedLoadKey = nil
+                nextEvent = NextEventSummary.summarize(events: cached, now: now, calendar: calendar)
+            } else {
+                scheduleNextEventLoad(interval: interval)
+            }
+        } else {
+            cancelNextEventLoad()
+        }
+
+        let content = Self.labelContent(
+            format: format,
+            now: now,
+            nextEvent: nextEvent,
+            isScreenLocked: store.isScreenLocked
+        )
+        if button.accessibilityLabel() != content.accessibilityLabel {
+            button.setAccessibilityLabel(content.accessibilityLabel)
+        }
+        // Only touch the button when something changed: every assignment re-lays out the item.
+        if !DisplayText.isVisible(content.text) {
+            guard !showingFallbackIcon || button.image == nil else { return }
+            button.title = ""
+            button.image = NSImage(systemSymbolName: "calendar", accessibilityDescription: "Mencal")
+            renderedIconDay = nil
+            showingFallbackIcon = true
+        } else {
+            if button.image != nil { button.image = nil }
+            renderedIconDay = nil
+            showingFallbackIcon = false
+            if button.title != content.text { button.title = content.text }
+        }
+    }
+
+    private func cancelNextEventLoad() {
+        nextEventLoadTask?.cancel()
+        nextEventLoadTask = nil
+        pendingLoadKey = nil
+    }
+
+    private func scheduleNextEventLoad(interval: DateInterval) {
+        guard !store.isScreenLocked else { return }
+        let key = NextEventLoadKey(interval: interval, revision: store.revision)
+        guard pendingLoadKey != key, lastAttemptedLoadKey != key else { return }
+        nextEventLoadTask?.cancel()
+        pendingLoadKey = key
+        lastAttemptedLoadKey = key
+        nextEventLoadTask = Task { [weak self, store] in
+            _ = await store.loadEvents(in: interval)
+            guard !Task.isCancelled, let self else { return }
+            self.pendingLoadKey = nil
+            self.nextEventLoadTask = nil
+            if !self.store.isScreenLocked {
+                self.updateLabel()
+            }
+        }
+    }
+}
+
+private extension OpeningStages.Stage {
+    var signpostName: StaticString {
+        switch self {
+        case .access: "access"
+        case .ticker: "ticker"
+        case .calendarApp: "calendarApp"
+        case .hostingView: "hostingView"
+        case .layout: "layout"
+        case .fittingSize: "fittingSize"
+        case .menuItem: "menuItem"
+        case .eventItems: "eventItems"
+        case .glassCorner: "glassCorner"
+        case .grayHighlight: "grayHighlight"
+        case .store: "store"
+        }
+    }
+}

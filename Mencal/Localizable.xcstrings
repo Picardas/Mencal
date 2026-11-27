@@ -1,0 +1,538 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    " · %lld this week" : {
+
+    },
+    "%@ – %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ – %2$@"
+          }
+        }
+      }
+    },
+    "%lld earlier events" : {
+      "comment" : "Inline disclosure item above today's upcoming events; holds today's finished events.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld earlier event"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld earlier events"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld events" : {
+      "comment" : "VoiceOver value for a calendar day cell with events.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld event"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld events"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld more events" : {
+      "comment" : "Submenu item below the selected day's events; holds the events that don't fit in the menu.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld more event"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld more events"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld more events in %@" : {
+      "comment" : "Menu item for events beyond the per-day limit; opens the chosen calendar app, named by %@.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld more event in %@"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld more events in %@"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld more events in Calendar" : {
+      "comment" : "Menu item for events beyond the per-day limit; opens Calendar.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld more event in Calendar"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld more events in Calendar"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Agenda" : {
+
+    },
+    "All-day" : {
+
+    },
+    "All-day · %@" : {
+
+    },
+    "Allow Access" : {
+
+    },
+    "Allow Calendar Access" : {
+
+    },
+    "Calendar" : {
+
+    },
+    "Calendar access" : {
+
+    },
+    "Calendar access is Add Events Only" : {
+
+    },
+    "Calendar access is managed by your administrator." : {
+
+    },
+    "Calendar access is turned off" : {
+
+    },
+    "Calendar app" : {
+
+    },
+    "Calendars" : {
+
+    },
+    "Close" : {
+
+    },
+    "Collapsed" : {
+
+    },
+    "Copy" : {
+
+    },
+    "Custom" : {
+
+    },
+    "Cut" : {
+
+    },
+    "Date" : {
+
+    },
+    "Day of month" : {
+
+    },
+    "Default (%@)" : {
+
+    },
+    "Dim weekends" : {
+
+    },
+    "Display" : {
+
+    },
+    "Edit" : {
+
+    },
+    "event.subtitle.timeAndCalendar" : {
+      "comment" : "An event's time, then its calendar's name",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · %2$@"
+          }
+        }
+      }
+    },
+    "Expanded" : {
+
+    },
+    "Format" : {
+
+    },
+    "Full" : {
+
+    },
+    "General" : {
+
+    },
+    "Hidden" : {
+
+    },
+    "Hide All" : {
+
+    },
+    "Icon only" : {
+
+    },
+    "In progress" : {
+
+    },
+    "Includes events lasting 24 hours or more." : {
+
+    },
+    "Join" : {
+
+    },
+    "Join meeting" : {
+
+    },
+    "Keyboard" : {
+
+    },
+    "Keyboard shortcut" : {
+
+    },
+    "Mencal" : {
+
+    },
+    "Mencal can only add events with this access, so it can't show them. Choose Full Access in Privacy & Security, then reopen this menu." : {
+
+    },
+    "Mencal needs access to your calendars. Turn it on in Privacy & Security, then reopen this menu." : {
+
+    },
+    "Mencal needs Full Access to show events." : {
+
+    },
+    "Mencal only reads your calendars. Add or change events in %@." : {
+
+    },
+    "Mencal only reads your calendars. Add or change events in Calendar." : {
+
+    },
+    "Mencal only reads your calendars. Changes are always made in your calendar app." : {
+
+    },
+    "Mencal, %@" : {
+      "comment" : "VoiceOver label for the menu bar item: app name followed by the full date",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mencal, %@"
+          }
+        }
+      }
+    },
+    "Mencal, %@, %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mencal, %1$@, %2$@"
+          }
+        }
+      }
+    },
+    "Menu Bar" : {
+
+    },
+    "menu.header.relativeDate" : {
+      "comment" : "Relative day name (Today, Tomorrow, Yesterday), then the formatted date",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@"
+          }
+        }
+      }
+    },
+    "menubar.nextEvent.inHours" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · in %2$lldh"
+          }
+        }
+      }
+    },
+    "menubar.nextEvent.inHoursMinutes" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · in %2$lldh %3$lldm"
+          }
+        }
+      }
+    },
+    "menubar.nextEvent.inMinutes" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ · in %2$lldm"
+          }
+        }
+      }
+    },
+    "menubar.nextEvent.now" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · Now"
+          }
+        }
+      }
+    },
+    "Month" : {
+
+    },
+    "Move Mencal to the Applications folder to open it at login." : {
+
+    },
+    "Navigate calendar with keyboard" : {
+
+    },
+    "Next Decade" : {
+
+    },
+    "Next event" : {
+
+    },
+    "Next Month" : {
+
+    },
+    "Next Year" : {
+
+    },
+    "No calendars found." : {
+
+    },
+    "No events" : {
+
+    },
+    "No more events today" : {
+
+    },
+    "Now" : {
+
+    },
+    "Number" : {
+
+    },
+    "Open %@" : {
+
+    },
+    "Open at login" : {
+
+    },
+    "Open Calendar" : {
+
+    },
+    "Open Mencal" : {
+
+    },
+    "Open Privacy Settings" : {
+
+    },
+    "Opens the calendar" : {
+
+    },
+    "Order and punctuation follow your region in System Settings › General › Language & Region." : {
+
+    },
+    "Other" : {
+
+    },
+    "Paste" : {
+
+    },
+    "Pattern" : {
+
+    },
+    "Pending" : {
+
+    },
+    "Press shortcut…" : {
+
+    },
+    "Preview" : {
+
+    },
+    "Previous Decade" : {
+
+    },
+    "Previous Month" : {
+
+    },
+    "Previous Year" : {
+
+    },
+    "Quit Mencal" : {
+
+    },
+    "Redo" : {
+
+    },
+    "Region Default (%@)" : {
+
+    },
+    "Reset" : {
+
+    },
+    "See Your Events Here" : {
+
+    },
+    "Select All" : {
+
+    },
+    "Selected day" : {
+
+    },
+    "Settings…" : {
+
+    },
+    "Short" : {
+
+    },
+    "Show All" : {
+
+    },
+    "Show all-day events" : {
+
+    },
+    "Show Months" : {
+
+    },
+    "Show week numbers" : {
+
+    },
+    "Show Years" : {
+
+    },
+    "Shows a calendar icon with today's day number." : {
+
+    },
+    "Shows your next timed event today with a countdown, or the date when none remain." : {
+
+    },
+    "Standard" : {
+
+    },
+    "Tentative" : {
+
+    },
+    "This shortcut couldn't be registered. It may already be in use." : {
+
+    },
+    "Today" : {
+
+    },
+    "Today, %@" : {
+
+    },
+    "Undo" : {
+
+    },
+    "Until %@" : {
+
+    },
+    "Untitled" : {
+
+    },
+    "Upcoming" : {
+
+    },
+    "Upcoming week (automatic)" : {
+
+    },
+    "Use arrow keys to move between days, [ and ] for months, T for today, and Return to open." : {
+
+    },
+    "Uses Unicode date symbols, e.g. EEE (weekday), d (day), MMM (month), y (year). Names use your language; the order is as typed. Time symbols aren't kept up to date, and patterns are limited to %lld characters." : {
+
+    },
+    "Version %@" : {
+
+    },
+    "Waiting for approval in System Settings › General › Login Items." : {
+
+    },
+    "Week %lld" : {
+
+    },
+    "Week starts on" : {
+
+    },
+    "Weekday" : {
+
+    },
+    "Window" : {
+
+    },
+    "Year" : {
+
+    }
+  },
+  "version" : "1.0"
+}

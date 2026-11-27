@@ -1,0 +1,450 @@
+import AppKit
+import CoreGraphics
+import EventKit
+import Foundation
+import Testing
+@testable import Mencal
+
+/// `StatusItemController` helpers and `NSMenu` layout.
+@MainActor
+@Suite(.serialized) struct StatusItemControllerTests {
+    private final class Target: NSObject {}
+
+    @Test func accessibilityLabelIncludesAppNameAndCompleteDate() {
+        let date = Date(timeIntervalSince1970: 1_795_176_000)
+        let formatted = date.formatted(date: .complete, time: .omitted)
+        let label = StatusItemController.accessibilityLabel(for: date)
+        #expect(label.contains("Mencal"))
+        #expect(label.contains(formatted))
+        #expect(label == String(localized: "Mencal, \(formatted)"))
+    }
+
+    @Test func accessibilityLabelIncludesNextEventSummaryAndDate() throws {
+        let calendar = gregorian("Europe/London")
+        let now = date(calendar, 2026, 11, 20, 10, 0)
+        let upcoming = event(
+            date(calendar, 2026, 11, 20, 10, 10),
+            date(calendar, 2026, 11, 20, 10, 40),
+            title: "Standup"
+        )
+        let summary = try #require(NextEventSummary.summarize(events: [upcoming], now: now, calendar: calendar))
+        let formatted = now.formatted(date: .complete, time: .omitted)
+        let label = StatusItemController.accessibilityLabel(for: now, nextEvent: summary)
+        #expect(label.contains("Mencal"))
+        #expect(label.contains(summary.label))
+        #expect(label.contains(formatted))
+        #expect(label == String(localized: "Mencal, \(summary.label), \(formatted)"))
+    }
+
+    @Test func dayBadgeImageIs18x18TemplateWithDayDigits() throws {
+        let calendar = gregorian("Europe/London")
+        let fifth = StatusItemController.dayBadgeImage(for: date(calendar, 2026, 11, 5, 12, 0), calendar: calendar)
+        let twentyFourth = StatusItemController.dayBadgeImage(for: date(calendar, 2026, 11, 24, 12, 0), calendar: calendar)
+
+        #expect(fifth.size == NSSize(width: 18, height: 18))
+        #expect(fifth.isTemplate)
+        #expect(twentyFourth.size == NSSize(width: 18, height: 18))
+        #expect(twentyFourth.isTemplate)
+
+        let fifthData = try #require(fifth.tiffRepresentation)
+        let twentyFourthData = try #require(twentyFourth.tiffRepresentation)
+        #expect(!fifthData.isEmpty)
+        #expect(fifthData != twentyFourthData)
+    }
+
+    @Test func labelContentUsesNextEventWhenAvailableAndFallsBackToDate() throws {
+        let calendar = gregorian("Europe/London")
+        let london = TimeZone(identifier: "Europe/London")!
+        let locale = Locale(identifier: "en_GB")
+        let now = date(calendar, 2026, 11, 20, 10, 0)
+        let upcoming = event(
+            date(calendar, 2026, 11, 20, 10, 10),
+            date(calendar, 2026, 11, 20, 10, 40),
+            title: "Standup"
+        )
+        let summary = try #require(NextEventSummary.summarize(events: [upcoming], now: now, calendar: calendar))
+
+        var format = MenuBarFormat()
+        format.displayMode = .nextEvent
+
+        let withEvent = StatusItemController.labelContent(
+            format: format, now: now, nextEvent: summary, locale: locale, calendar: calendar, timeZone: london
+        )
+        #expect(withEvent.text == summary.label)
+        #expect(withEvent.accessibilityLabel == StatusItemController.accessibilityLabel(for: now, nextEvent: summary))
+
+        let fallback = StatusItemController.labelContent(
+            format: format, now: now, nextEvent: nil, locale: locale, calendar: calendar, timeZone: london
+        )
+        #expect(fallback.text == "Fri 20 Nov")
+        #expect(fallback.accessibilityLabel == StatusItemController.accessibilityLabel(for: now))
+
+        format.displayMode = .date
+        let dateMode = StatusItemController.labelContent(
+            format: format, now: now, nextEvent: summary, locale: locale, calendar: calendar, timeZone: london
+        )
+        #expect(dateMode.text == "Fri 20 Nov")
+        #expect(dateMode.accessibilityLabel == StatusItemController.accessibilityLabel(for: now))
+
+        format.displayMode = .nextEvent
+        let lockedMode = StatusItemController.labelContent(
+            format: format, now: now, nextEvent: summary, isScreenLocked: true, locale: locale, calendar: calendar, timeZone: london
+        )
+        #expect(lockedMode.text == "Fri 20 Nov")
+        #expect(lockedMode.accessibilityLabel == StatusItemController.accessibilityLabel(for: now))
+    }
+
+    @Test func todayIntervalSpansStartOfDayToNextDay() {
+        let calendar = gregorian("Europe/London")
+        let now = date(calendar, 2026, 11, 20, 14, 35)
+        let interval = StatusItemController.todayInterval(for: now, calendar: calendar)
+        #expect(interval.start == date(calendar, 2026, 11, 20, 0, 0))
+        #expect(interval.end == date(calendar, 2026, 11, 21, 0, 0))
+    }
+
+    @Test func fallbackAnchorSitsAtTopRightOfVisibleFrame() {
+        let visible = CGRect(x: 100, y: 50, width: 1200, height: 800)
+        let anchor = StatusItemController.fallbackAnchorRect(in: visible)
+        #expect(anchor.maxX == visible.maxX)
+        #expect(anchor.minY == visible.maxY)
+        #expect(anchor.width > 0)
+        #expect(anchor.height > 0)
+    }
+
+    @Test func fallbackPopUpOriginClampsMenuInsideVisibleFrame() {
+        let visible = CGRect(x: 100, y: 50, width: 1200, height: 800)
+        let defaultWidthOrigin = StatusItemController.fallbackPopUpOrigin(in: visible)
+        #expect(defaultWidthOrigin == CGPoint(
+            x: visible.maxX - 8 - MenuPopUpGeometry.fallbackMenuWidth,
+            y: visible.maxY
+        ))
+
+        let measuredOrigin = StatusItemController.fallbackPopUpOrigin(in: visible, calendarViewWidth: 340)
+        #expect(measuredOrigin == CGPoint(x: visible.maxX - 8 - 340, y: visible.maxY))
+
+        let narrowVisible = CGRect(x: 20, y: 0, width: 200, height: 600)
+        let clampedOrigin = StatusItemController.fallbackPopUpOrigin(in: narrowVisible, calendarViewWidth: 340)
+        #expect(clampedOrigin == CGPoint(x: narrowVisible.minX + 8, y: narrowVisible.maxY))
+    }
+
+    @Test func addFixedItemsLaysOutCalendarSeparatorAndFooterActions() {
+        let menu = NSMenu()
+        let calendarItem = NSMenuItem()
+        let eventsEndSeparator = NSMenuItem.separator()
+        let openItem = NSMenuItem()
+        let target = Target()
+
+        StatusItemController.addFixedItems(
+            to: menu,
+            calendarItem: calendarItem,
+            eventsEndSeparator: eventsEndSeparator,
+            openItem: openItem,
+            target: target
+        )
+
+        #expect(menu.items.count == 6)
+        #expect(menu.items[0] === calendarItem)
+        #expect(menu.items[1].isSeparatorItem)
+        #expect(menu.items[2] === eventsEndSeparator)
+        #expect(menu.items[3] === openItem)
+        #expect(openItem.title == String(localized: "Open Calendar"))
+        #expect(openItem.target === target)
+        #expect(menu.items[4].title == String(localized: "Settings…"))
+        #expect(menu.items[5].title == String(localized: "Quit Mencal"))
+    }
+
+    @Test func replaceSwapsDynamicItemsBeforeSeparatorAndHidesSeparatorWhenEmpty() {
+        let menu = NSMenu()
+        let calendarItem = NSMenuItem()
+        let eventsEndSeparator = NSMenuItem.separator()
+        let openItem = NSMenuItem()
+        let target = Target()
+        StatusItemController.addFixedItems(
+            to: menu,
+            calendarItem: calendarItem,
+            eventsEndSeparator: eventsEndSeparator,
+            openItem: openItem,
+            target: target
+        )
+
+        let first = NSMenuItem(title: "First", action: nil, keyEquivalent: "")
+        let second = NSMenuItem(title: "Second", action: nil, keyEquivalent: "")
+        StatusItemController.replace([], with: [first, second], in: menu, before: eventsEndSeparator)
+        #expect(!eventsEndSeparator.isHidden)
+        #expect(menu.index(of: first) == 2)
+        #expect(menu.index(of: second) == 3)
+        #expect(menu.index(of: eventsEndSeparator) == 4)
+
+        let third = NSMenuItem(title: "Third", action: nil, keyEquivalent: "")
+        StatusItemController.replace([first, second], with: [third], in: menu, before: eventsEndSeparator)
+        #expect(!eventsEndSeparator.isHidden)
+        #expect(menu.index(of: third) == 2)
+        #expect(menu.index(of: eventsEndSeparator) == 3)
+
+        StatusItemController.replace([third], with: [], in: menu, before: eventsEndSeparator)
+        #expect(eventsEndSeparator.isHidden)
+        #expect(menu.index(of: eventsEndSeparator) == 2)
+    }
+
+    @Test func confinementRectCornerFlipsWhenOverflowingAndSkipsFallbackPopUp() {
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+        let leftAnchor = CGRect(x: 800, y: 875, width: 82, height: 24)
+        #expect(StatusItemController.confinementRect(
+            forAnchor: leftAnchor,
+            menuWidth: 294,
+            screenFrame: screen
+        ) == .zero)
+
+        let rightAnchor = CGRect(x: 1260, y: 875, width: 82, height: 24)
+        let flipped = StatusItemController.confinementRect(
+            forAnchor: rightAnchor,
+            menuWidth: 294,
+            screenFrame: screen
+        )
+        #expect(flipped.maxX == rightAnchor.maxX)
+
+        // Hotkey fallback popUp when occluded must not apply status-bar confinement.
+        #expect(StatusItemController.confinementRect(
+            forAnchor: rightAnchor,
+            menuWidth: 294,
+            screenFrame: screen,
+            isOpeningFallbackPopUp: true
+        ) == .zero)
+    }
+
+    @Test func popUpOriginCornerFlipsUnderAnchorAndFallsBackCleanly() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 875)
+
+        let leftAnchor = CGRect(x: 800, y: 875, width: 82, height: 24)
+        let leftOrigin = StatusItemController.popUpOrigin(forAnchor: leftAnchor, in: visible, menuWidth: 294)
+        #expect(leftOrigin == CGPoint(x: leftAnchor.minX, y: leftAnchor.minY))
+
+        let rightAnchor = CGRect(x: 1260, y: 875, width: 82, height: 24)
+        let rightOrigin = StatusItemController.popUpOrigin(forAnchor: rightAnchor, in: visible, menuWidth: 294)
+        #expect(rightOrigin == CGPoint(x: rightAnchor.maxX - 294, y: rightAnchor.minY))
+        #expect(rightOrigin.x + 294 == rightAnchor.maxX)
+
+        // Zero or nil width falls back to `MenuPopUpGeometry.fallbackMenuWidth`.
+        let fallbackOrigin = StatusItemController.popUpOrigin(forAnchor: rightAnchor, in: visible, menuWidth: nil)
+        #expect(fallbackOrigin.x + MenuPopUpGeometry.fallbackMenuWidth == rightAnchor.maxX)
+    }
+
+    @Test func isStatusButtonVisibleRejectsOccludedHiddenAndNotchCoveredButtons() {
+        #expect(!StatusItemController.isStatusButtonVisible(nil))
+
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let notchRightArea = CGRect(x: 900, y: 862, width: 540, height: 38)
+        let clearAnchor = CGRect(x: 1100, y: 876, width: 82, height: 24)
+
+        #expect(StatusItemController.isStatusButtonVisible(
+            isWindowVisible: true,
+            isOccluded: false,
+            isHidden: false,
+            windowHeight: 24,
+            buttonWidth: 82,
+            anchorRect: clearAnchor,
+            screenFrame: screen,
+            auxiliaryTopRightArea: notchRightArea
+        ))
+        #expect(StatusItemController.isStatusButtonVisible(
+            isWindowVisible: true,
+            isOccluded: false,
+            isHidden: false,
+            windowHeight: 24,
+            buttonWidth: 82,
+            anchorRect: clearAnchor,
+            screenFrame: screen,
+            auxiliaryTopRightArea: nil
+        ))
+
+        // Reject invisible window, occluded window, hidden button, zero dimensions, off-screen, or notch-covered.
+        #expect(!StatusItemController.isStatusButtonVisible(
+            isWindowVisible: false, isOccluded: false, isHidden: false,
+            windowHeight: 24, buttonWidth: 82, anchorRect: clearAnchor,
+            screenFrame: screen, auxiliaryTopRightArea: notchRightArea
+        ))
+        #expect(!StatusItemController.isStatusButtonVisible(
+            isWindowVisible: true, isOccluded: true, isHidden: false,
+            windowHeight: 24, buttonWidth: 82, anchorRect: clearAnchor,
+            screenFrame: screen, auxiliaryTopRightArea: notchRightArea
+        ))
+        #expect(!StatusItemController.isStatusButtonVisible(
+            isWindowVisible: true, isOccluded: false, isHidden: true,
+            windowHeight: 24, buttonWidth: 82, anchorRect: clearAnchor,
+            screenFrame: screen, auxiliaryTopRightArea: notchRightArea
+        ))
+        #expect(!StatusItemController.isStatusButtonVisible(
+            isWindowVisible: true, isOccluded: false, isHidden: false,
+            windowHeight: 0, buttonWidth: 82, anchorRect: clearAnchor,
+            screenFrame: screen, auxiliaryTopRightArea: notchRightArea
+        ))
+        #expect(!StatusItemController.isStatusButtonVisible(
+            isWindowVisible: true, isOccluded: false, isHidden: false,
+            windowHeight: 24, buttonWidth: 0, anchorRect: clearAnchor,
+            screenFrame: screen, auxiliaryTopRightArea: notchRightArea
+        ))
+        #expect(!StatusItemController.isStatusButtonVisible(
+            isWindowVisible: true, isOccluded: false, isHidden: false,
+            windowHeight: 24, buttonWidth: 82,
+            anchorRect: CGRect(x: 2000, y: 876, width: 82, height: 24),
+            screenFrame: screen, auxiliaryTopRightArea: notchRightArea
+        ))
+        #expect(!StatusItemController.isStatusButtonVisible(
+            isWindowVisible: true, isOccluded: false, isHidden: false,
+            windowHeight: 24, buttonWidth: 82,
+            anchorRect: CGRect(x: 840, y: 876, width: 82, height: 24),
+            screenFrame: screen, auxiliaryTopRightArea: notchRightArea
+        ))
+    }
+
+    @Test func fitEventItemsTrimsExpandedUpcomingThenCollapsedUpcomingThenTodayRowsSoFooterAlwaysFits() throws {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let calendarItem = NSMenuItem()
+        calendarItem.view = NSView(frame: NSRect(x: 0, y: 0, width: 294, height: 240))
+        let eventsEndSeparator = NSMenuItem.separator()
+        let openItem = NSMenuItem()
+        let target = Target()
+        StatusItemController.addFixedItems(
+            to: menu,
+            calendarItem: calendarItem,
+            eventsEndSeparator: eventsEndSeparator,
+            openItem: openItem,
+            target: target
+        )
+
+        let calendar = gregorian("Europe/London")
+        let today = date(calendar, 2026, 11, 20, 0, 0)
+        let now = date(calendar, 2026, 11, 20, 9, 0)
+        var dayEvents = DayEvents()
+        let todayEvents = [
+            event(date(calendar, 2026, 11, 20, 10, 0), date(calendar, 2026, 11, 20, 10, 45), title: "Today One"),
+            event(date(calendar, 2026, 11, 20, 11, 0), date(calendar, 2026, 11, 20, 11, 45), title: "Today Two"),
+            event(date(calendar, 2026, 11, 20, 12, 0), date(calendar, 2026, 11, 20, 12, 45), title: "Today Three"),
+        ]
+        todayEvents.forEach { dayEvents.append($0, cap: EventLayout.maxEventsPerDay) }
+
+        let upcomingDays = [
+            AgendaRange.UpcomingDayGroup(
+                day: date(calendar, 2026, 11, 21, 0, 0),
+                title: "Tomorrow",
+                events: [
+                    event(date(calendar, 2026, 11, 21, 9, 0), date(calendar, 2026, 11, 21, 10, 0), title: "Future One"),
+                    event(date(calendar, 2026, 11, 21, 11, 0), date(calendar, 2026, 11, 21, 12, 0), title: "Future Two"),
+                ]
+            ),
+            AgendaRange.UpcomingDayGroup(
+                day: date(calendar, 2026, 11, 22, 0, 0),
+                title: "Sunday",
+                events: [
+                    event(date(calendar, 2026, 11, 22, 9, 0), date(calendar, 2026, 11, 22, 10, 0), title: "Future Three"),
+                    event(date(calendar, 2026, 11, 22, 11, 0), date(calendar, 2026, 11, 22, 12, 0), title: "Future Four"),
+                ]
+            ),
+        ]
+
+        let selection = DaySelection(
+            day: today,
+            today: today,
+            now: now,
+            calendar: calendar,
+            events: dayEvents,
+            width: 294,
+            upcomingDays: upcomingDays
+        )
+        let fitter = TextFitter(menuWidth: 294)
+        let bars = BarImages()
+        let session = MenuAgendaSession()
+        let dummySelector = NSSelectorFromString("description")
+
+        func buildParts(isUpcomingExpanded: Bool) throws -> DayEventMenuItems.Parts {
+            try #require(DayEventMenuItems.parts(
+                for: selection,
+                isUpcomingExpanded: isUpcomingExpanded,
+                fitter: fitter,
+                bars: bars,
+                calendarApp: .appleCalendar,
+                target: target,
+                openEvent: dummySelector,
+                openCalendar: dummySelector
+            ))
+        }
+
+        // 1. Expanded upcoming trims trailing lookahead rows before Today's rows.
+        let expandedParts = try buildParts(isUpcomingExpanded: true)
+        session.replace(with: expandedParts.items(limit: 3, maxUpcomingRows: 4), in: menu, before: eventsEndSeparator)
+        let fullExpandedHeight = menu.size.height
+        session.replace(with: expandedParts.items(limit: 3, maxUpcomingRows: 1), in: menu, before: eventsEndSeparator)
+        let oneUpcomingHeight = menu.size.height
+        #expect(oneUpcomingHeight < fullExpandedHeight)
+
+        let expandedTightAvailable = oneUpcomingHeight + 24 + 2
+        StatusItemController.fitEventItems(
+            parts: expandedParts,
+            in: menu,
+            before: eventsEndSeparator,
+            session: session,
+            availableHeight: expandedTightAvailable
+        )
+        #expect(menu.size.height <= expandedTightAvailable - 24)
+        #expect(menu.items.contains { $0.title == "Today One" })
+        #expect(menu.items.contains { $0.title == "Today Two" })
+        #expect(menu.items.contains { $0.title == "Today Three" })
+        #expect(menu.items.contains { $0.title == "Future One" })
+        #expect(!menu.items.contains { $0.title == "Future Two" })
+        #expect(!menu.items.contains { $0.title == "Future Four" })
+        #expect(menu.items.suffix(3).map(\.title) == [
+            String(localized: "Open Calendar"),
+            String(localized: "Settings…"),
+            String(localized: "Quit Mencal"),
+        ])
+
+        // 2. Collapsed upcoming drops the "Upcoming" disclosure before dropping Today's rows.
+        let collapsedParts = try buildParts(isUpcomingExpanded: false)
+        session.replace(with: collapsedParts.items(limit: 3, includeUpcomingSection: true), in: menu, before: eventsEndSeparator)
+        let withCollapsedHeight = menu.size.height
+        session.replace(with: collapsedParts.items(limit: 3, includeUpcomingSection: false), in: menu, before: eventsEndSeparator)
+        let withoutUpcomingHeight = menu.size.height
+        #expect(withoutUpcomingHeight < withCollapsedHeight)
+
+        let collapsedTightAvailable = withoutUpcomingHeight + 24 + 2
+        StatusItemController.fitEventItems(
+            parts: collapsedParts,
+            in: menu,
+            before: eventsEndSeparator,
+            session: session,
+            availableHeight: collapsedTightAvailable
+        )
+        #expect(menu.size.height <= collapsedTightAvailable - 24)
+        if let upcomingDisclosure = collapsedParts.upcomingDisclosure {
+            #expect(!menu.items.contains { $0 === upcomingDisclosure })
+        }
+        #expect(menu.items.contains { $0.title == "Today One" })
+        #expect(menu.items.contains { $0.title == "Today Two" })
+        #expect(menu.items.contains { $0.title == "Today Three" })
+
+        // 3. Tighter height trims Today rows into "N more events" so the footer still fits.
+        session.replace(with: collapsedParts.items(limit: 1, maxUpcomingRows: 0, includeUpcomingSection: false), in: menu, before: eventsEndSeparator)
+        let oneTodayWithOverflowHeight = menu.size.height
+        #expect(oneTodayWithOverflowHeight < withoutUpcomingHeight)
+
+        let todayTrimAvailable = oneTodayWithOverflowHeight + 24 + 2
+        StatusItemController.fitEventItems(
+            parts: collapsedParts,
+            in: menu,
+            before: eventsEndSeparator,
+            session: session,
+            availableHeight: todayTrimAvailable
+        )
+        #expect(menu.size.height <= todayTrimAvailable - 24)
+        #expect(menu.items.contains { $0.title == "Today One" })
+        #expect(!menu.items.contains { $0.title == "Today Three" })
+        #expect(menu.items.contains { $0.submenu != nil })
+        #expect(menu.items.suffix(3).map(\.title) == [
+            String(localized: "Open Calendar"),
+            String(localized: "Settings…"),
+            String(localized: "Quit Mencal"),
+        ])
+    }
+}

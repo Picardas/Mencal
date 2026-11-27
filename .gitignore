@@ -1,0 +1,13 @@
+.DS_Store
+# SwiftPM & Xcode build products
+.build/
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+# Python bytecode cache
+__pycache__/
+# Local signing (team and identity); see Config/Mencal.xcconfig
+Config/Local.xcconfig
+# Local editor settings
+.claude/

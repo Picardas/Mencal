@@ -1,0 +1,7 @@
+# Text is stored with LF line endings (every tracked text file already is)
+* text=auto eol=lf
+# Calendar files keep CRLF line endings (RFC 5545): stored byte for byte
+*.ics -text
+*.png binary
+*.jpg binary
+*.pdf binary

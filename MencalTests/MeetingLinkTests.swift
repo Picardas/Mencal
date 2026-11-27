@@ -1,0 +1,202 @@
+import Foundation
+import Testing
+@testable import Mencal
+
+@Suite struct MeetingLinkTests {
+    @Test(arguments: [
+        "https://zoom.us/j/81234567890",
+        "https://us02web.zoom.us/j/81234567890?pwd=abc",
+        "https://company.zoom.com/my/standup",
+        "https://acme.zoomgov.com/j/99887766",
+        "zoommtg://zoom.us/join?confno=81234567890",
+        "https://meet.google.com/abc-defg-hij",
+        "https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc@thread.v2/0?context=%7b%22Tid%22%3a%22123%22%7d",
+        "https://teams.live.com/meet/938123456",
+        "https://teams.microsoft.us/l/meetup-join/123",
+        "https://gov.teams.microsoft.us/l/meetup-join/456",
+        "https://zoom.us:443/j/81234567890",
+        "zoommtg://zoom.us?confno=81234567890",
+        "https://acme.webex.com/meet/alice",
+        "https://acme.webex.com/acme/j.php?MTID=m12345",
+        "https://facetime.apple.com/join#v=1&p=abc",
+        "https://facetime.apple.com/join/abc",
+        "facetime://alice@example.com",
+        "facetime://+15551234567",
+        "facetime-audio://+15551234567",
+    ])
+    func allowsSupportedMeetingURLs(raw: String) throws {
+        let url = try #require(URL(string: raw))
+        #expect(MeetingLink.validated(url) == url)
+        #expect(MeetingLink.extract(from: "Join here: \(raw).") == url)
+    }
+
+    @Test(arguments: [
+        "http://zoom.us/j/123456789",
+        "http://meet.google.com/abc-defg-hij",
+        "javascript:alert(1)",
+        "javascript:https://zoom.us/j/123456789",
+        "file:///Applications/Calculator.app",
+        "data:text/html,<script>alert(1)</script>",
+        "https://zoom.us@evil.com/j/123456789",
+        "https://meet.google.com:secret@evil.com/abc-defg-hij",
+        "https://@zoom.us/j/123456789",
+        "https://attacker@zoom.us/j/123456789",
+        "https://zoom.us%40evil.com/j/123456789",
+        "zoommtg://evil.com@zoom.us/join?confno=123",
+        "https://evilzoom.us/j/123456789",
+        "https://zoom.us.evil.com/j/123456789",
+        "https://meet.google.com.evil.com/abc-defg-hij",
+        "https://support.zoom.us/hc/en-us/articles/123",
+        "https://help.webex.com/en-us/article/123",
+        "https://zoom.us/",
+        "https://teams.microsoft.us/",
+        "https://zoom.us:8443/j/123456789",
+        "https://zoom.us:80/j/123456789",
+        "https://meet.google.com:8080/abc-defg-hij",
+        "https://facetime.apple.com/",
+        "https://facetime.apple.com/other",
+        "https://facetime.apple.com/join-fake",
+        "https://zoom.us\\@evil.com/j/123456789",
+        "https://evil.com\\zoom.us/j/123456789",
+        "https://zoom.us\u{0007}.evil.com/j/123456789",
+        "https://zoom.us\u{202E}.evil.com/j/123456789",
+        "https://zoom.us\u{200F}.evil.com/j/123456789",
+        "https://zoom.us\u{2066}.evil.com/j/123456789",
+        "zoommtg://zoom.us",
+        "zoommtg://zoom.us/",
+        "zoommtg://zoom.us?",
+        "zoommtg://zoom.us:443/join?confno=123",
+        "zoommtg://zoom.us:8443/join?confno=123",
+        "https://example.com/meeting",
+        "facetime://",
+        "facetime-audio:///",
+        "facetime://alice:secret@example.com",
+        "facetime://alice:%70w@example.com",
+        "facetime-audio://alice:secret@example.com",
+        "facetime://alice@example.com:443",
+    ])
+    func rejectsUnsafeOrUntrustedURLs(raw: String) {
+        if let url = URL(string: raw) {
+            #expect(MeetingLink.validated(url) == nil)
+        }
+        #expect(MeetingLink.extract(from: raw) == nil)
+    }
+
+    @Test func rejectsEmbeddedAllowedURLInsideUntrustedToken() {
+        #expect(MeetingLink.extract(from: "http://evil.com/?next=https://zoom.us/j/123") == nil)
+        #expect(MeetingLink.extract(from: "https://evil.com/?next=https://meet.google.com/abc-defg-hij") == nil)
+        #expect(MeetingLink.extract(from: "javascript:https://zoom.us/j/123") == nil)
+    }
+
+    @Test func extractsFromDelimitersInNotesAndLocation() {
+        let zoom = URL(string: "https://us02web.zoom.us/j/123456789?pwd=xyz")!
+        #expect(MeetingLink.extract(from: "<https://us02web.zoom.us/j/123456789?pwd=xyz>") == zoom)
+        #expect(MeetingLink.extract(from: "Join (https://us02web.zoom.us/j/123456789?pwd=xyz).") == zoom)
+        #expect(MeetingLink.extract(from: "<a href=\"https://us02web.zoom.us/j/123456789?pwd=xyz\">Join</a>") == zoom)
+    }
+
+    @Test func prefersURLThenLocationThenNotes() {
+        let urlLink = URL(string: "https://zoom.us/j/111")!
+        let locationLink = URL(string: "https://meet.google.com/aaa-bbbb-ccc")!
+        let notesLink = URL(string: "https://teams.microsoft.com/l/meetup-join/123")!
+
+        #expect(MeetingLink.extract(url: urlLink, location: locationLink.absoluteString, notes: notesLink.absoluteString) == urlLink)
+        #expect(MeetingLink.extract(url: URL(string: "https://example.com/agenda"), location: locationLink.absoluteString, notes: notesLink.absoluteString) == locationLink)
+        #expect(MeetingLink.extract(url: nil, location: "Room 4B", notes: "Join: \(notesLink.absoluteString)") == notesLink)
+        #expect(MeetingLink.extract(url: nil, location: nil, notes: nil) == nil)
+    }
+
+    @Test func boundsTextScanningToSixteenThousandThreeHundredEightyFourScalars() {
+        let padding = String(repeating: "a", count: MeetingLink.maxScanScalars)
+        let buried = padding + " https://zoom.us/j/123456789"
+        #expect(MeetingLink.extract(from: buried) == nil)
+
+        let withinLimit = String(repeating: "a", count: 1_000) + " https://zoom.us/j/123456789"
+        #expect(MeetingLink.extract(from: withinLimit) == URL(string: "https://zoom.us/j/123456789"))
+    }
+
+    @Test func rejectsControlAndBiDiCharactersInAuthorityViaURLComponents() {
+        for unsafe in ["\u{0007}", "\u{202E}", "\u{200F}", "\u{2066}"] {
+            var components = URLComponents()
+            components.scheme = "https"
+            components.host = "zoom.us\(unsafe)"
+            components.path = "/j/123456789"
+            if let url = components.url {
+                #expect(MeetingLink.validated(url) == nil)
+            }
+        }
+    }
+
+    @MainActor
+    @Test func meetingLinkOpenerValidatesBeforeOpeningAndHandlesErrors() throws {
+        var opened: [URL] = []
+        let untrusted = try #require(URL(string: "https://example.com/evil"))
+        let rejected = MeetingLinkOpener.open(untrusted) { url, _ in
+            opened.append(url)
+        }
+        #expect(!rejected)
+        #expect(opened.isEmpty)
+
+        let trusted = try #require(URL(string: "https://zoom.us/j/81234567890"))
+        let accepted = MeetingLinkOpener.open(trusted) { url, done in
+            opened.append(url)
+            done(nil)
+        }
+        #expect(accepted)
+        #expect(opened == [trusted])
+
+        let failedOpen = MeetingLinkOpener.open(trusted) { url, done in
+            opened.append(url)
+            done(NSError(domain: "TestDomain", code: 42))
+        }
+        #expect(failedOpen)
+        #expect(opened == [trusted, trusted])
+    }
+
+    @Test func venueLabelMapsAllSupportedProvidersAndRejectsExcludedSubdomains() throws {
+        let supported: [(String, String)] = [
+            ("zoommtg://zoom.us/join?confno=81234567890", "Zoom"),
+            ("https://zoom.us/j/81234567890", "Zoom"),
+            ("https://us02web.zoom.us/j/81234567890", "Zoom"),
+            ("https://company.zoom.com/my/standup", "Zoom"),
+            ("https://acme.zoomgov.com/j/99887766", "Zoom"),
+            ("https://meet.google.com/abc-defg-hij", "Google Meet"),
+            ("https://teams.microsoft.com/l/meetup-join/123", "Teams"),
+            ("https://teams.live.com/meet/938123456", "Teams"),
+            ("https://gov.teams.microsoft.us/l/meetup-join/456", "Teams"),
+            ("https://acme.webex.com/meet/alice", "Webex"),
+            ("https://webex.com/meet/bob", "Webex"),
+            ("https://facetime.apple.com/join/abc", "FaceTime"),
+            ("facetime://alice@example.com", "FaceTime"),
+            ("facetime-audio://+15551234567", "FaceTime"),
+        ]
+        for (raw, expected) in supported {
+            let url = try #require(URL(string: raw))
+            #expect(MeetingLink.venueLabel(for: url) == expected, "Expected \(expected) for \(raw)")
+        }
+
+        let excludedSubdomains = [
+            "support", "help", "docs", "blog", "developer", "status", "explore", "marketplace", "community",
+        ]
+        for sub in excludedSubdomains {
+            for root in ["zoom.us", "zoom.com", "zoomgov.com", "webex.com"] {
+                let url = try #require(URL(string: "https://\(sub).\(root)/articles/123"))
+                #expect(MeetingLink.venueLabel(for: url) == nil, "Expected nil for excluded subdomain \(url)")
+            }
+        }
+
+        let unsupported = [
+            "http://zoom.us/j/123",
+            "https://evilzoom.us/j/123",
+            "https://zoom.us.evil.com/j/123",
+            "https://sub.meet.google.com/abc-defg-hij",
+            "https://fake.facetime.apple.com/join/abc",
+            "https://example.com/meeting",
+            "mailto:alice@example.com",
+        ]
+        for raw in unsupported {
+            let url = try #require(URL(string: raw))
+            #expect(MeetingLink.venueLabel(for: url) == nil, "Expected nil for unsupported URL \(raw)")
+        }
+    }
+}

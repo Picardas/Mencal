@@ -1,0 +1,262 @@
+import Foundation
+
+/// Extracts and validates video/audio meeting links from calendar event fields
+/// using a strict scheme and host allowlist.
+nonisolated enum MeetingLink {
+    /// Upper bound on Unicode scalars scanned in untrusted location/notes fields.
+    static let maxScanScalars = 16_384
+
+    private static let allowedSchemes: Set<String> = [
+        "https",
+        "zoommtg",
+        "facetime",
+        "facetime-audio",
+    ]
+
+    private static let allowedSchemePrefixes = [
+        "https://",
+        "zoommtg://",
+        "facetime://",
+        "facetime-audio://",
+    ]
+
+    private static let nonMeetingSubdomains: Set<String> = [
+        "support", "help", "docs", "blog", "developer", "status", "explore", "marketplace", "community",
+    ]
+
+    /// Returns the first valid allowlisted meeting URL, checking `url`, then `location`, then `notes`.
+    static func extract(url: URL?, location: String?, notes: String?) -> URL? {
+        if let url, let valid = validated(url) {
+            return valid
+        }
+        if let location, let valid = extract(from: location) {
+            return valid
+        }
+        if let notes, let valid = extract(from: notes) {
+            return valid
+        }
+        return nil
+    }
+
+    /// Scans up to `maxScanScalars` Unicode scalars of `text` and returns the first valid allowlisted URL.
+    static func extract(from text: String) -> URL? {
+        let bounded = String(text.unicodeScalars.prefix(maxScanScalars))
+        for rawToken in tokens(in: bounded) {
+            let candidate = trimSurroundingDelimiters(rawToken)
+            guard startsWithAllowedSchemePrefix(candidate),
+                  let url = URL(string: candidate),
+                  let valid = validated(url)
+            else { continue }
+            return valid
+        }
+        return nil
+    }
+
+    /// Validates a single URL against the allowlist, rejecting unsafe schemes,
+    /// userinfo spoofing, control/formatting characters, and untrusted hosts.
+    static func validated(_ url: URL) -> URL? {
+        let raw = url.absoluteString
+        guard !raw.isEmpty,
+              raw.unicodeScalars.count <= maxScanScalars,
+              !containsUnsafeScalars(raw),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased(),
+              allowedSchemes.contains(scheme)
+        else { return nil }
+
+        switch scheme {
+        case "https":
+            return validateHTTPS(url: url, components: components, raw: raw)
+        case "zoommtg":
+            return validateZoomClient(url: url, components: components, raw: raw)
+        case "facetime", "facetime-audio":
+            return validateFaceTime(url: url, components: components)
+        default:
+            return nil
+        }
+    }
+
+    /// Short display label for recognized meeting providers (e.g. `"Google Meet"`, `"Zoom"`),
+    /// or `nil` for unknown hosts.
+    static func venueLabel(for url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let scheme = components.scheme?.lowercased()
+        else { return nil }
+
+        switch scheme {
+        case "zoommtg":
+            return "Zoom"
+        case "facetime", "facetime-audio":
+            return "FaceTime"
+        case "https":
+            guard let host = normalizedHost(from: components) else { return nil }
+            if isZoomHost(host) {
+                return "Zoom"
+            }
+            if host == "meet.google.com" {
+                return "Google Meet"
+            }
+            if hostMatches(host, domain: "teams.microsoft.com")
+                || hostMatches(host, domain: "teams.live.com")
+                || hostMatches(host, domain: "teams.microsoft.us") {
+                return "Teams"
+            }
+            if hostMatches(host, domain: "webex.com"), !hasExcludedSubdomain(host, root: "webex.com") {
+                return "Webex"
+            }
+            if host == "facetime.apple.com" {
+                return "FaceTime"
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private static func validateHTTPS(url: URL, components: URLComponents, raw: String) -> URL? {
+        guard !hasUserInfo(components: components, raw: raw),
+              components.port == nil || components.port == 443,
+              let host = normalizedHost(from: components),
+              isAllowedHTTPSHost(host, path: components.path)
+        else { return nil }
+        return url
+    }
+
+    private static func validateZoomClient(url: URL, components: URLComponents, raw: String) -> URL? {
+        guard !hasUserInfo(components: components, raw: raw),
+              components.port == nil,
+              let host = normalizedHost(from: components),
+              isZoomHost(host)
+        else { return nil }
+        let pathBody = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let hasQuery = !(components.query ?? "").isEmpty
+        guard !pathBody.isEmpty || hasQuery else { return nil }
+        return url
+    }
+
+    private static func validateFaceTime(url: URL, components: URLComponents) -> URL? {
+        guard components.password == nil,
+              components.percentEncodedPassword == nil,
+              components.port == nil
+        else { return nil }
+        let targetParts = [components.user, components.host, components.path]
+            .compactMap { $0 }
+            .joined()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !targetParts.isEmpty else { return nil }
+        return url
+    }
+
+    private static func hasUserInfo(components: URLComponents, raw: String) -> Bool {
+        if components.user != nil
+            || components.password != nil
+            || components.percentEncodedUser != nil
+            || components.percentEncodedPassword != nil {
+            return true
+        }
+        // Reject `@` anywhere in the authority segment (between `://` and `/`, `?`, or `#`).
+        if let schemeRange = raw.range(of: "://") {
+            let afterScheme = raw[schemeRange.upperBound...]
+            let authorityEnd = afterScheme.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? afterScheme.endIndex
+            let authority = afterScheme[..<authorityEnd]
+            if authority.contains("@") || authority.contains("\\") {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func normalizedHost(from components: URLComponents) -> String? {
+        guard let host = components.host?.lowercased(),
+              !host.isEmpty,
+              !host.contains("@"),
+              !host.contains("\\")
+        else { return nil }
+        return host
+    }
+
+    private static func isAllowedHTTPSHost(_ host: String, path: String) -> Bool {
+        let pathBody = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !pathBody.isEmpty else { return false }
+
+        if isZoomHost(host) {
+            return true
+        }
+        if host == "meet.google.com" {
+            return true
+        }
+        if hostMatches(host, domain: "teams.microsoft.com")
+            || hostMatches(host, domain: "teams.live.com")
+            || hostMatches(host, domain: "teams.microsoft.us") {
+            return true
+        }
+        if hostMatches(host, domain: "webex.com"), !hasExcludedSubdomain(host, root: "webex.com") {
+            return true
+        }
+        if host == "facetime.apple.com" {
+            return path == "/join" || path.hasPrefix("/join/")
+        }
+        return false
+    }
+
+    private static func isZoomHost(_ host: String) -> Bool {
+        for domain in ["zoom.us", "zoom.com", "zoomgov.com"] {
+            if hostMatches(host, domain: domain), !hasExcludedSubdomain(host, root: domain) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func hostMatches(_ host: String, domain: String) -> Bool {
+        host == domain || host.hasSuffix("." + domain)
+    }
+
+    private static func hasExcludedSubdomain(_ host: String, root: String) -> Bool {
+        guard host.count > root.count + 1 else { return false }
+        let prefix = host.dropLast(root.count + 1)
+        return prefix.split(separator: ".").contains { nonMeetingSubdomains.contains(String($0)) }
+    }
+
+    private static func containsUnsafeScalars(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .spaceSeparator:
+                return true
+            default:
+                return scalar.properties.isWhitespace
+            }
+        }
+    }
+
+    private static func tokens(in text: String) -> [Substring] {
+        text.split { char in
+            char.isWhitespace || char == "\"" || char == "'" || char == "<" || char == ">"
+        }
+    }
+
+    private static func startsWithAllowedSchemePrefix(_ candidate: String) -> Bool {
+        let lower = candidate.lowercased()
+        return allowedSchemePrefixes.contains { lower.hasPrefix($0) }
+    }
+
+    private static func trimSurroundingDelimiters(_ token: Substring) -> String {
+        var result = token
+        while let first = result.first, first == "(" || first == "[" {
+            result = result.dropFirst()
+        }
+        while let last = result.last {
+            switch last {
+            case ".", ",", ";", "!", "?", ":":
+                result = result.dropLast()
+            case ")" where result.count(where: { $0 == ")" }) > result.count(where: { $0 == "(" }):
+                result = result.dropLast()
+            case "]" where result.count(where: { $0 == "]" }) > result.count(where: { $0 == "[" }):
+                result = result.dropLast()
+            default:
+                return String(result)
+            }
+        }
+        return String(result)
+    }
+}

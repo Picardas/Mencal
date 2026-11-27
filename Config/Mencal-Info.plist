@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged with the Info.plist Xcode generates from the build settings, for keys it has no
+     setting for. CFBundleAllowMixedLocalizations: Mencal's own words are English only, but macOS
+     gives it the user's full locale, so dates, weekday and month names, the calendar's own words
+     ("Today") and system parts follow the user's language, as in Calendar.app. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleAllowMixedLocalizations</key>
+	<true/>
+</dict>
+</plist>
