@@ -117,14 +117,14 @@ import Testing
         let ticker = DateTicker(center: center, workspaceCenter: NotificationCenter()) { clock.now }
         clock.now = Date(timeIntervalSince1970: 86_400)
         // The day change arrives as an asynchronous message, read by a task on the main actor, which
-        // the app's other tests share (slower still under the Thread Sanitizer): wait up to 5 s.
-        let deadline = ContinuousClock.now + .seconds(5)
+        // the app's other tests share: wait up to `mainActorWaitLimit`.
+        let deadline = ContinuousClock.now + mainActorWaitLimit
         while ticker.now != clock.now, ContinuousClock.now < deadline {
             // Posted again until the ticker's message loop, started in its init, is listening.
             center.post(name: .NSCalendarDayChanged, object: nil)
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(ticker.now == clock.now, "NSCalendarDayChanged on the ticker's center didn't refresh it within 5 s")
+        #expect(ticker.now == clock.now, "NSCalendarDayChanged on the ticker's center didn't refresh it in time")
     }
 
     @Test func durationUntilNextMinuteAlignsToMinuteBoundary() {
@@ -237,7 +237,7 @@ import Testing
         await sleeper.waitForSleepCount(1)
 
         clock.now = Date(timeIntervalSince1970: 86_420)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + mainActorWaitLimit
         while sleeper.waits.count < 2, ContinuousClock.now < deadline {
             center.post(name: .NSCalendarDayChanged, object: nil)
             try? await Task.sleep(for: .milliseconds(20))

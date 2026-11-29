@@ -5,10 +5,10 @@ import Testing
 
 @MainActor
 @Suite struct CalendarStoreTests {
-    /// Waits until `condition` holds (up to 5 s, as the Thread Sanitizer slows everything), then
-    /// a little longer, so a second, unwanted change would show too.
+    /// Waits until `condition` holds (up to `mainActorWaitLimit`), then a little longer, so a
+    /// second, unwanted change would show too.
     private func settled(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + mainActorWaitLimit
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         try await Task.sleep(for: .milliseconds(300))
     }
@@ -196,9 +196,10 @@ import Testing
 
     // MARK: - Reading, keeping and releasing
 
-    /// Waits until `condition` holds, up to 5 s, for a step that must be reached before the test goes on.
+    /// Waits until `condition` holds, up to `mainActorWaitLimit`, for a step that must be reached
+    /// before the test goes on.
     private func reached(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + mainActorWaitLimit
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         try #require(condition())
     }

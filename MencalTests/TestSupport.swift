@@ -17,6 +17,12 @@ extension Trait where Self == ConditionTrait {
     }
 }
 
+/// How long a test waits for a step that needs the main actor. Every suite runs in parallel and
+/// shares it, so in a full run a step can wait seconds behind other suites' work: about 6.5 s at
+/// worst in the SwiftPM harness, and more under the Thread Sanitizer. A wait ends as soon as its
+/// step is reached, so this only limits how long a test that's stuck takes to fail.
+nonisolated let mainActorWaitLimit: Duration = .seconds(30)
+
 /// A fresh, empty defaults suite with a unique name, removed when `body` returns.
 func withTestDefaults<T>(_ body: (UserDefaults) throws -> T) rethrows -> T {
     let name = "MencalTests.\(UUID().uuidString)"
