@@ -546,13 +546,14 @@ import Testing
             #expect(titles(shownAll) == ["Today All-Day", "Today Timed"])
             #expect(shownAll.events?.dotColors(in: shownAll.calendar) == [red, yellow])
             #expect(try monthGridDotColors(on: inGridDay, showAllDay: true) == [red, blue, orange])
+            // The multi-day event is listed once, on its first day, leaving room for Beyond-Grid Timed.
             #expect(shownAll.upcomingDays.flatMap(\.events).map(\.title) == [
                 "In-Grid All-Day",
                 "In-Grid Multi-Day",
                 "In-Grid Timed 1",
                 "In-Grid Timed 2",
-                "In-Grid Multi-Day",
                 "Beyond-Grid All-Day",
+                "Beyond-Grid Timed",
             ])
 
             // 3) Toggle true -> false live: all three surfaces filter out all-day & multi-day again.

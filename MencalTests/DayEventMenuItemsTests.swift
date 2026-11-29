@@ -1961,4 +1961,21 @@ import Testing
         #expect(calendarLink.action == #selector(Target.open(_:)))
         #expect(calendarLink.target === target)
     }
+
+    @Test func theUpcomingCountCountsAMultiDayEventOnce() throws {
+        let today = date(calendar, 2026, 11, 20)
+        let vacation = event(date(calendar, 2026, 11, 21), date(calendar, 2026, 11, 28), allDay: true, title: "Vacation")
+        let dentist = event(date(calendar, 2026, 11, 23, 10), date(calendar, 2026, 11, 23, 11), title: "Dentist")
+        let dayStarts = [today] + AgendaRange.windowDays(after: today, calendar: calendar)
+        let eventsByDay = EventLayout.group(
+            [vacation, dentist], dayStarts: dayStarts, end: EventLayout.nextDay(after: dayStarts.last!, calendar: calendar)
+        )
+        let upcomingDays = AgendaRange.upcomingGroups(
+            mode: .upcomingWeek, selectedDay: today, today: today, selectedUpcomingCount: 0,
+            eventsByDay: eventsByDay, calendar: calendar
+        )
+        let menu = items([], now: date(calendar, 2026, 11, 20, 10), isUpcomingExpanded: false, upcomingDays: upcomingDays)
+        let disclosure = try #require(menu.last?.view as? MenuDisclosureItemView)
+        #expect(disclosure.accessibilityLabel() == String(localized: "Upcoming") + DayAgendaLogic.upcomingDetail(count: 2))
+    }
 }

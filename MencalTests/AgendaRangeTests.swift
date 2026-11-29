@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import Mencal
@@ -157,5 +158,128 @@ import Testing
             AgendaRange.syncUpcomingExpanded(for: .selectedDay, defaults: defaults)
             #expect(defaults.object(forKey: PrefKey.upcomingExpanded) as? Bool == true)
         }
+    }
+
+    // MARK: - Each occurrence once
+
+    /// Groups `events` into today and its lookahead days the way the app does, so a multi-day
+    /// event lands in every day it overlaps.
+    private func eventsByDay(_ events: [CalendarEvent], today: Date, calendar: Calendar) -> [Date: DayEvents] {
+        let dayStarts = [today] + AgendaRange.windowDays(after: today, calendar: calendar)
+        let end = EventLayout.nextDay(after: dayStarts.last!, calendar: calendar)
+        return EventLayout.group(events, dayStarts: dayStarts, end: end)
+    }
+
+    private func groups(
+        _ events: [CalendarEvent],
+        today: Date,
+        selectedUpcomingCount: Int = 0,
+        calendar: Calendar? = nil
+    ) -> [AgendaRange.UpcomingDayGroup] {
+        let calendar = calendar ?? self.calendar
+        return AgendaRange.upcomingGroups(
+            mode: .upcomingWeek, selectedDay: today, today: today,
+            selectedUpcomingCount: selectedUpcomingCount,
+            eventsByDay: eventsByDay(events, today: today, calendar: calendar),
+            calendar: calendar, locale: locale
+        )
+    }
+
+    @Test func aMultiDayAllDayEventIsListedOnceOnItsFirstLookaheadDay() {
+        let today = date(calendar, 2026, 11, 20)
+        let vacation = event(date(calendar, 2026, 11, 21), date(calendar, 2026, 11, 28), allDay: true, title: "Vacation")
+        let dentist = event(date(calendar, 2026, 11, 23, 10), date(calendar, 2026, 11, 23, 11), title: "Dentist")
+        let result = groups([vacation, dentist], today: today)
+        #expect(result.map(\.day) == [date(calendar, 2026, 11, 21), date(calendar, 2026, 11, 23)])
+        #expect(result.map { $0.events.map(\.title) } == [["Vacation"], ["Dentist"]])
+        #expect(result.flatMap(\.events).count == 2)
+    }
+
+    @Test func aMultiDayTimedEventIsListedOnlyOnTheDayItStarts() {
+        let today = date(calendar, 2026, 11, 20)
+        let hotel = event(date(calendar, 2026, 11, 23, 15), date(calendar, 2026, 11, 26, 11), title: "Hotel")
+        let result = groups([hotel], today: today)
+        #expect(result.map(\.day) == [date(calendar, 2026, 11, 23)])
+        #expect(result.map { $0.events.map(\.title) } == [["Hotel"]])
+    }
+
+    @Test func aMultiDayEventAlreadyOnTheSelectedDayIsNotRepeated() {
+        let today = date(calendar, 2026, 11, 20)
+        let retreat = event(date(calendar, 2026, 11, 19), date(calendar, 2026, 11, 26), allDay: true, title: "Retreat")
+        let dentist = event(date(calendar, 2026, 11, 22, 10), date(calendar, 2026, 11, 22, 11), title: "Dentist")
+        let result = groups([retreat, dentist], today: today, selectedUpcomingCount: 1)
+        #expect(result.map(\.day) == [date(calendar, 2026, 11, 22)])
+        #expect(result.map { $0.events.map(\.title) } == [["Dentist"]])
+    }
+
+    @Test func eachOccurrenceOfARepeatingEventIsStillListed() {
+        let today = date(calendar, 2026, 11, 20)
+        let occurrences = (21...23).map { day in
+            event(date(calendar, 2026, 11, day), date(calendar, 2026, 11, day + 1), allDay: true, title: "On call", itemID: "series")
+        }
+        let result = groups(occurrences, today: today)
+        #expect(result.map(\.day) == (21...23).map { date(calendar, 2026, 11, $0) })
+        #expect(result.map { $0.events.map(\.title) } == [["On call"], ["On call"], ["On call"]])
+    }
+
+    @Test func listingAMultiDayEventOnceLeavesRoomForOtherEventsUnderTheCap() {
+        let today = date(calendar, 2026, 11, 20)
+        let vacation = event(date(calendar, 2026, 11, 21), date(calendar, 2026, 11, 28), allDay: true, title: "Vacation")
+        let daily = (21...27).map { day in
+            event(date(calendar, 2026, 11, day, 10), date(calendar, 2026, 11, day, 11), title: "Event \(day)")
+        }
+        // 2 upcoming on the selected day leave 6 lookahead slots.
+        let result = groups([vacation] + daily, today: today, selectedUpcomingCount: 2)
+        let listed = result.flatMap(\.events).map(\.title)
+        #expect(listed == ["Vacation", "Event 21", "Event 22", "Event 23", "Event 24", "Event 25"])
+        #expect(result.map(\.day) == (21...25).map { date(calendar, 2026, 11, $0) })
+    }
+
+    @Test func aMultiDayEventIsListedOnceAcrossASpringForwardChange() {
+        // Europe/London springs forward on Sunday 2026-03-29 (a 23-hour day).
+        let today = date(calendar, 2026, 3, 27)
+        let trip = event(date(calendar, 2026, 3, 28), date(calendar, 2026, 4, 1), allDay: true, title: "Trip")
+        let result = groups([trip], today: today)
+        #expect(result.map(\.day) == [date(calendar, 2026, 3, 28)])
+        #expect(result.flatMap(\.events).count == 1)
+    }
+
+    @Test func aMultiDayEventIsListedOnceInATimeZoneEastOfUTC() {
+        let tokyo = gregorian("Asia/Tokyo")
+        let today = date(tokyo, 2026, 11, 20)
+        let trip = event(date(tokyo, 2026, 11, 21), date(tokyo, 2026, 11, 24), allDay: true, title: "Trip")
+        let result = groups([trip], today: today, calendar: tokyo)
+        #expect(result.map(\.day) == [date(tokyo, 2026, 11, 21)])
+        #expect(result.flatMap(\.events).count == 1)
+    }
+
+    @Test func anEventEndingAtMidnightIsNotCarriedIntoTheNextDay() {
+        let today = date(calendar, 2026, 11, 20)
+        let late = event(date(calendar, 2026, 11, 21, 22), date(calendar, 2026, 11, 22), title: "Late")
+        let early = event(date(calendar, 2026, 11, 22, 9), date(calendar, 2026, 11, 22, 10), title: "Early")
+        let result = groups([late, early], today: today)
+        #expect(result.map { $0.events.map(\.title) } == [["Late"], ["Early"]])
+    }
+
+    @Test func theSameOccurrenceFromTwoReadsIsRecognized() {
+        let today = date(calendar, 2026, 11, 20)
+        let day1 = date(calendar, 2026, 11, 21)
+        let day2 = date(calendar, 2026, 11, 22)
+        let fromGrid = event(day1, date(calendar, 2026, 11, 23), allDay: true, title: "Trip", itemID: "trip")
+        // The lookahead's own read of the same occurrence: equal key, different color.
+        let fromLookahead = CalendarEvent(
+            calendarItemIdentifier: fromGrid.calendarItemIdentifier, calendarID: fromGrid.calendarID,
+            calendarTitle: fromGrid.calendarTitle, title: fromGrid.title, start: fromGrid.start, end: fromGrid.end,
+            isAllDay: true, location: nil, color: CGColor(red: 1, green: 0, blue: 0, alpha: 1)
+        )
+        var first = DayEvents()
+        first.append(fromGrid, cap: EventLayout.maxEventsPerDay)
+        var second = DayEvents()
+        second.append(fromLookahead, cap: EventLayout.maxEventsPerDay)
+        let result = AgendaRange.upcomingGroups(
+            mode: .upcomingWeek, selectedDay: today, today: today, selectedUpcomingCount: 0,
+            eventsByDay: [day1: first, day2: second], calendar: calendar, locale: locale
+        )
+        #expect(result.map(\.day) == [day1])
     }
 }

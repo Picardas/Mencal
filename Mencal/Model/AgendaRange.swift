@@ -27,7 +27,7 @@ nonisolated extension PrefDefault {
 
 /// Automatic upcoming-week lookahead for quiet days: pulls up to 7 days after
 /// `selectedDay` when viewing today with at most 2 upcoming events,
-/// capping the combined inline count at 8 events.
+/// capping the combined inline count at 8 distinct events.
 enum AgendaRange {
     nonisolated static let maxLookaheadDays = 7
     nonisolated static let maxTriggerUpcomingEvents = 2
@@ -39,6 +39,20 @@ enum AgendaRange {
         let events: [CalendarEvent]
 
         var id: Date { day }
+    }
+
+    /// One event occurrence, however many days it overlaps or reads it came from. A repeating
+    /// event's occurrences share their identifier but not their start, so each stays distinct.
+    nonisolated private struct OccurrenceKey: Hashable, Sendable {
+        let calendarID: String
+        let calendarItemIdentifier: String
+        let start: Date
+
+        init(_ event: CalendarEvent) {
+            calendarID = event.calendarID
+            calendarItemIdentifier = event.calendarItemIdentifier
+            start = event.start
+        }
     }
 
     /// Whether lookahead activates for `mode`, `selectedDay`, `today`, and the selected day's
@@ -99,7 +113,10 @@ enum AgendaRange {
 
     /// Groups non-empty days after `selectedDay`, returning `[]` unless
     /// `mode == .upcomingWeek && selectedDay == today && selectedUpcomingCount <= 2`.
-    /// Capped so `selectedUpcomingCount` plus grouped events is at most `maxTotalEvents` (8).
+    /// Each occurrence is listed once: not at all if `eventsByDay[selectedDay]` already has it,
+    /// otherwise under its first lookahead day, so a multi-day event isn't repeated on every day
+    /// it overlaps. Capped so `selectedUpcomingCount` plus grouped events is at most
+    /// `maxTotalEvents` (8).
     static func upcomingGroups(
         mode: AgendaRangeMode,
         selectedDay: Date,
@@ -123,11 +140,14 @@ enum AgendaRange {
         var remaining = max(maxTotalEvents - max(selectedUpcomingCount, 0), 0)
         guard remaining > 0 else { return [] }
 
+        var seen = Set((eventsByDay[selectedDay]?.events ?? []).map(OccurrenceKey.init))
         var groups: [UpcomingDayGroup] = []
         for day in windowDays(after: selectedDay, count: maxDays, calendar: calendar) {
-            guard let dayEvents = eventsByDay[day], !dayEvents.events.isEmpty else { continue }
-            let taken = Array(dayEvents.events.prefix(remaining))
-            guard !taken.isEmpty else { break }
+            guard let dayEvents = eventsByDay[day] else { continue }
+            let taken = Array(dayEvents.events.filter { !seen.contains(OccurrenceKey($0)) }.prefix(remaining))
+            // Empty when every event here was already listed.
+            guard !taken.isEmpty else { continue }
+            seen.formUnion(taken.map(OccurrenceKey.init))
             let title = DayAgendaLogic.dayHeaderTitle(
                 for: day,
                 today: today,
