@@ -17,7 +17,7 @@ See [Architecture, Security & Signing](docs/architecture.md) for prerequisites, 
 ## Testing & Privacy
 
 - Write tests with Swift Testing (`import Testing`), one `<Type>Tests.swift` file per type with sentence-style test names. Every suite runs headless with `Tools/test-unit.sh` and inside the app with `Tools/test-app.sh`, in parallel, so a test can't rely on another having run first: use `NSApplication.shared` rather than `NSApp`, which the harness leaves nil until something creates the app object, and wait for asynchronous steps up to `mainActorWaitLimit`. Never order test windows in or activate the app.
-- Tests touching preferences must use an isolated `UserDefaults` suite and clean it up afterward; never read live EventKit calendars in tests.
+- Tests touching preferences must use `withTestDefaults` (or `TestDefaults`, from `TestSupport.swift`), which keeps each suite in its own temporary folder and deletes it afterward, so nothing is left in Library/Preferences; to inspect what a test stored, run it with `KEEP_TEST_DEFAULTS=1` (`TEST_RUNNER_KEEP_TEST_DEFAULTS=1` for `Tools/test-app.sh`), which keeps the suites and prints their paths; never read live EventKit calendars in tests.
 - Never commit real calendar data, personal event text, machine-specific paths, or signing identities/team IDs; use synthetic `.ics` generators in `Tools/fixtures/calendars/` for manual testing and screenshots.
 
 ## Private APIs

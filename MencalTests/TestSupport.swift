@@ -23,20 +23,60 @@ extension Trait where Self == ConditionTrait {
 /// step is reached, so this only limits how long a test that's stuck takes to fail.
 nonisolated let mainActorWaitLimit: Duration = .seconds(30)
 
-/// A fresh, empty defaults suite with a unique name, removed when `body` returns.
+/// A throwaway defaults suite for one test, named by the absolute path of a plist in a folder of its
+/// own in the temporary directory (the sandbox container's, in Xcode's test host), never in Library/Preferences: cfprefsd writes a
+/// removed suite back to disk about ten seconds later, so a deleted `MencalTests.<UUID>.plist` there
+/// comes back, empty. `remove()` empties the suite and deletes its folder, which that late write-back
+/// doesn't re-create; only a write to `defaults` after `remove()` would. With `KEEP_TEST_DEFAULTS=1`
+/// it keeps every suite and prints where.
+nonisolated struct TestDefaults {
+    let defaults: UserDefaults
+    /// The suite's name: the plist's absolute path, without `.plist`.
+    let name: String
+    let folder: URL
+
+    /// Whether suites are kept for inspection (`KEEP_TEST_DEFAULTS=1`).
+    static let keepsSuites = ProcessInfo.processInfo.environment["KEEP_TEST_DEFAULTS"] == "1"
+
+    init() {
+        folder = FileManager.default.temporaryDirectory
+            .appending(path: "MencalTests.\(UUID().uuidString)", directoryHint: .isDirectory)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        } catch {
+            Issue.record("Couldn't create a test defaults folder: \(error)")
+        }
+        name = folder.appending(path: "defaults").path
+        defaults = UserDefaults(suiteName: name)!
+    }
+
+    /// Empties the suite and deletes its folder, unless suites are kept.
+    func remove() {
+        if Self.keepsSuites {
+            print("KEEP_TEST_DEFAULTS: kept \(name).plist")
+            return
+        }
+        defaults.removePersistentDomain(forName: name)
+        do {
+            try FileManager.default.removeItem(at: folder)
+        } catch {
+            Issue.record("Couldn't remove test defaults at \(folder.path): \(error)")
+        }
+    }
+}
+
+/// A fresh, empty defaults suite, removed when `body` returns (see `TestDefaults`).
 func withTestDefaults<T>(_ body: (UserDefaults) throws -> T) rethrows -> T {
-    let name = "MencalTests.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: name)!
-    defer { defaults.removePersistentDomain(forName: name) }
-    return try body(defaults)
+    let suite = TestDefaults()
+    defer { suite.remove() }
+    return try body(suite.defaults)
 }
 
 /// The async form of `withTestDefaults(_:)`.
 func withTestDefaults<T>(_ body: (UserDefaults) async throws -> T) async rethrows -> T {
-    let name = "MencalTests.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: name)!
-    defer { defaults.removePersistentDomain(forName: name) }
-    return try await body(defaults)
+    let suite = TestDefaults()
+    defer { suite.remove() }
+    return try await body(suite.defaults)
 }
 
 func gregorian(_ timeZone: String, firstWeekday: Int = 2) -> Calendar {
