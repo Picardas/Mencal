@@ -28,4 +28,15 @@ enum SettingsPaneHost {
         view.layoutSubtreeIfNeeded()
         return view
     }
+
+    /// Every switch in `view`, top to bottom.
+    static func switches(in view: NSView) -> [NSSwitch] {
+        func collect(_ view: NSView) -> [NSSwitch] {
+            if let control = view as? NSSwitch { return [control] }
+            return view.subviews.flatMap(collect)
+        }
+        return collect(view).sorted {
+            $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+        }
+    }
 }

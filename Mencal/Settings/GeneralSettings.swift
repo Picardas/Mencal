@@ -16,6 +16,8 @@ struct GeneralSettings: View {
     private static let escapeKeyCode: UInt16 = 53
 
     private let defaults: UserDefaults
+    /// Whether switching Open at login on is offered: only from Applications in the app, never in tests.
+    private let canOfferOpenAtLogin: Bool
 
     @Environment(GlobalHotKey.self) private var globalHotKey: GlobalHotKey?
 
@@ -32,8 +34,9 @@ struct GeneralSettings: View {
     /// again when Mencal comes to the front, as apps may have been installed. Never in `body`.
     @State private var choices = CalendarAppChoices.empty
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, canOfferOpenAtLogin: Bool = Self.isInApplicationsFolder) {
         self.defaults = defaults
+        self.canOfferOpenAtLogin = canOfferOpenAtLogin
         _hotKey = State(initialValue: HotKeyPreference.load(from: defaults))
     }
 
@@ -86,7 +89,7 @@ struct GeneralSettings: View {
                     }
                 }
                 // Can always be switched off, but only on from Applications.
-                .disabled(!launchAtLogin && !Self.isInApplicationsFolder)
+                .disabled(!launchAtLogin && !canOfferOpenAtLogin)
                 .onChange(of: launchAtLogin) { _, enabled in setLaunchAtLogin(enabled) }
             }
 
@@ -297,7 +300,7 @@ struct GeneralSettings: View {
     /// A login item opens whichever copy registered it, so only offer it when
     /// this copy is installed in /Applications or ~/Applications (including
     /// subfolders), not in Downloads, DerivedData or a disk image.
-    private static var isInApplicationsFolder: Bool {
+    static var isInApplicationsFolder: Bool {
         isInApplicationsFolder(bundleURL: Bundle.main.bundleURL)
     }
 
@@ -353,7 +356,7 @@ struct GeneralSettings: View {
         launchAtLogin = Self.isRegistered(status)
         if status == .requiresApproval {
             loginItemNote = String(localized: "Waiting for approval in System Settings › General › Login Items.")
-        } else if !launchAtLogin && !Self.isInApplicationsFolder {
+        } else if !launchAtLogin && !canOfferOpenAtLogin {
             loginItemNote = String(localized: "Move Mencal to the Applications folder to open it at login.")
         } else {
             loginItemNote = nil

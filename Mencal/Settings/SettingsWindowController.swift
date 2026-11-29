@@ -9,6 +9,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let store: CalendarStore
     private let hotKey: GlobalHotKey
     private let defaults: UserDefaults
+    /// Passed to Settings › General; nil uses its own check (installed in Applications).
+    private let canOfferOpenAtLogin: Bool?
     private var window: NSWindow?
     /// The app that was in front when Settings opened; it gets activation back on close.
     private var previousApp: NSRunningApplication?
@@ -24,12 +26,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private static let calendarTabID = "calendar"
 
     /// The window and the steps that bring it forward are parameters so tests can show and close
-    /// Settings without opening a window.
+    /// Settings without opening a window; `canOfferOpenAtLogin: false` keeps tests from ever
+    /// switching on a real login item.
     init(
         ticker: DateTicker,
         store: CalendarStore,
         hotKey: GlobalHotKey = GlobalHotKey(),
         defaults: UserDefaults = .standard,
+        canOfferOpenAtLogin: Bool? = nil,
         buildWindow: (() -> NSWindow)? = nil,
         bringForward: @escaping (NSWindow) -> Void = { window in
             NSApp.activate()
@@ -40,6 +44,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         self.store = store
         self.hotKey = hotKey
         self.defaults = defaults
+        self.canOfferOpenAtLogin = canOfferOpenAtLogin
         self.buildWindow = buildWindow
         self.bringForward = bringForward
     }
@@ -80,7 +85,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private func makeWindow() -> NSWindow {
         let tabs = SettingsTabViewController()
         tabs.tabStyle = .toolbar
-        tabs.addTabViewItem(tab(id: "general", String(localized: "General"), symbol: "gearshape", GeneralSettings(defaults: defaults)))
+        let general = GeneralSettings(
+            defaults: defaults,
+            canOfferOpenAtLogin: canOfferOpenAtLogin ?? GeneralSettings.isInApplicationsFolder
+        )
+        tabs.addTabViewItem(tab(id: "general", String(localized: "General"), symbol: "gearshape", general))
         tabs.addTabViewItem(tab(id: "menuBar", String(localized: "Menu Bar"), symbol: "menubar.rectangle", MenuBarSettings()))
         tabs.addTabViewItem(tab(id: Self.calendarTabID, String(localized: "Calendar"), symbol: "calendar", CalendarSettings(defaults: defaults)))
 

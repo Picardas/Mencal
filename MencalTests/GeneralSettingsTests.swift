@@ -13,6 +13,17 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func openAtLoginCanBeSwitchedOnOnlyWhenOffered(canOffer: Bool) throws {
+        try withTestDefaults { defaults in
+            let pane = SettingsPaneHost.host(GeneralSettings(defaults: defaults, canOfferOpenAtLogin: canOffer), defaults: defaults)
+            // Nothing here clicks it: offering it is enough to tell.
+            let openAtLogin = try #require(SettingsPaneHost.switches(in: pane).first)
+            #expect(openAtLogin.state == .off)
+            #expect(openAtLogin.isEnabled == canOffer)
+        }
+    }
+
     @Test func thePaneBuildsWithInjectedDefaultsAndHotKey() {
         withTestDefaults { defaults in
             let custom = HotKeyPreference(isEnabled: true, keyCode: 8, modifiers: [.command, .option])

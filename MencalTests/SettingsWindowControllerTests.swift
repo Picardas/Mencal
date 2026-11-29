@@ -39,6 +39,7 @@ import Testing
             ticker: DateTicker(center: NotificationCenter(), workspaceCenter: NotificationCenter()),
             store: CalendarStore(defaults: defaults, center: NotificationCenter()) { .denied },
             defaults: defaults,
+            canOfferOpenAtLogin: false,
             bringForward: { captured = $0 }
         )
         controller.show()
@@ -194,20 +195,18 @@ import Testing
         }
     }
 
-    @Test func windowTabsBindAppStorageToInjectedDefaultsNotStandard() throws {
-        @MainActor func findSwitches(in view: NSView) -> [NSSwitch] {
-            var switches: [NSSwitch] = []
-            if let control = view as? NSSwitch {
-                switches.append(control)
-            }
-            for subview in view.subviews {
-                switches.append(contentsOf: findSwitches(in: subview))
-            }
-            return switches.sorted {
-                $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY
+    /// The keys whose values differ between two snapshots of a defaults suite.
+    private func changedKeys(from before: [String: Any], to after: [String: Any]) -> Set<String> {
+        Set(before.keys).union(after.keys).filter { key in
+            switch (before[key], after[key]) {
+            case (nil, nil): false
+            case let (old?, new?): !(old as AnyObject).isEqual(new)
+            default: true
             }
         }
+    }
 
+    @Test func windowTabsBindAppStorageToInjectedDefaultsNotStandard() throws {
         let standardKeys = [
             PrefKey.calendarKeyboardNavigation,
             PrefKey.showYear,
@@ -228,35 +227,30 @@ import Testing
             let tabs = try #require(window.contentViewController as? NSTabViewController)
             let contentView = try #require(window.contentView)
 
-            // Tab 0 (General): toggle "Navigate calendar with keyboard"
-            tabs.selectedTabViewItemIndex = 0
-            contentView.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            let generalSwitches = findSwitches(in: contentView)
-            let keyboardNavSwitch = try #require(generalSwitches.last)
-            keyboardNavSwitch.performClick(nil)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            #expect(defaults.object(forKey: PrefKey.calendarKeyboardNavigation) as? Bool == true)
+            // Each tab's switches, top to bottom, and the one key that clicking the chosen switch
+            // may change. A layout change fails the count rather than clicking another switch.
+            @MainActor func click(tab: Int, expectedCount: Int, index: Int, changes key: String) throws -> [NSSwitch] {
+                tabs.selectedTabViewItemIndex = tab
+                contentView.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                let switches = SettingsPaneHost.switches(in: contentView)
+                try #require(switches.count == expectedCount)
+                let before = defaults.dictionaryRepresentation()
+                switches[index].performClick(nil)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                #expect(changedKeys(from: before, to: defaults.dictionaryRepresentation()) == [key])
+                #expect(defaults.object(forKey: key) as? Bool == true)
+                return switches
+            }
 
-            // Tab 1 (Menu Bar): toggle "Year"
-            tabs.selectedTabViewItemIndex = 1
-            contentView.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            let menuBarSwitches = findSwitches(in: contentView)
-            let yearSwitch = try #require(menuBarSwitches.last)
-            yearSwitch.performClick(nil)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            #expect(defaults.object(forKey: PrefKey.showYear) as? Bool == true)
-
-            // Tab 2 (Calendar): toggle "Show week numbers"
-            tabs.selectedTabViewItemIndex = 2
-            contentView.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            let calendarSwitches = findSwitches(in: contentView)
-            let weekNumbersSwitch = try #require(calendarSwitches.first)
-            weekNumbersSwitch.performClick(nil)
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            #expect(defaults.object(forKey: PrefKey.showWeekNumbers) as? Bool == true)
+            // General: Open at login, Keyboard shortcut, Navigate calendar with keyboard. Open at
+            // login is never offered here, so it can't switch on a real login item.
+            let general = try click(tab: 0, expectedCount: 3, index: 2, changes: PrefKey.calendarKeyboardNavigation)
+            #expect(!general[0].isEnabled)
+            // Menu Bar: Day of month, Year.
+            _ = try click(tab: 1, expectedCount: 2, index: 1, changes: PrefKey.showYear)
+            // Calendar: Show week numbers, Dim weekends, Show all-day events.
+            _ = try click(tab: 2, expectedCount: 3, index: 0, changes: PrefKey.showWeekNumbers)
         }
 
         for key in standardKeys {
