@@ -6,9 +6,20 @@ import Testing
 /// this when the app allows mixed localizations (Config/Mencal-Info.plist), which makes `Locale.current`
 /// the user's full locale. These pin locales to check Mencal's own formats under it.
 @Suite struct LocalDatesTests {
-    @Test func theAppAllowsMixedLocalizations() {
-        // Unit tests run inside Mencal.app, so this is the app's own Info.plist.
-        #expect(Bundle.main.object(forInfoDictionaryKey: "CFBundleAllowMixedLocalizations") as? Bool == true)
+    @Test func theAppAllowsMixedLocalizations() throws {
+        // Inside Mencal.app this is the built app's Info.plist; elsewhere (the SwiftPM harness),
+        // the source one it's built from.
+        let info: [String: Any]
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            info = Bundle.main.infoDictionary ?? [:]
+        } else {
+            let source = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Config/Mencal-Info.plist")
+            let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: source), format: nil)
+            info = try #require(plist as? [String: Any])
+        }
+        #expect(info["CFBundleAllowMixedLocalizations"] as? Bool == true)
     }
 
     private static let noonUTC = Date(timeIntervalSince1970: 1_795_348_800)  // 2026-11-22 12:00 UTC
