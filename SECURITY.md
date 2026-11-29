@@ -30,7 +30,7 @@ Three guarded, non-swizzled macOS 27 (`27...27`) hooks style and position `NSMen
 
 - **`MenuGlassCorner`:** Sets `cornerRadius` from `12` to `16` pt on `AppKit._NSGlassEffectWindow`'s `NSGlassEffectView` only when `!isVisible && hasParent`.
 - **`MenuGrayHighlight`:** Checks `NSMenu._cocoaImplIfExists` and `NSContextMenuImpl.presentationOptions` / `setPresentationOptions:` type encodings via `ObjCSignature` before setting bit `2` (`unemphasizedHighlight`).
-- **`MenuCornerAlignment`:** Checks `NSMenu._cocoaImplIfExists`, `NSContextMenuImpl.presentationContext`, and `NSMenuContext.setPositioningRect:` type encodings via `ObjCSignature`, and that the impl and context are `NSContextMenuImpl` / `NSMenuContext`, before calling the `setPositioningRect:` implementation directly to write a button-local `positioningRect` (or `.zero` when the menu fits natively).
+- **`MenuCornerAlignment`:** Checks `NSMenu._cocoaImplIfExists`, that the impl is `NSContextMenuImpl` before reading its `presentationContext` (type encoding checked via `ObjCSignature`), and that the context is `NSMenuContext` with the traced `setPositioningRect:` type encoding, before calling the `setPositioningRect:` implementation directly to write a button-local `positioningRect` (or `.zero` when the menu fits natively).
 - See [Kill switches](docs/architecture.md#kill-switches) to disable any hook via launch argument or sandbox container defaults.
 
 ## Reporting a Vulnerability

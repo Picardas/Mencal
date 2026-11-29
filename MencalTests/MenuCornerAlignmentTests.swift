@@ -4,6 +4,23 @@ import Foundation
 import Testing
 @testable import Mencal
 
+/// An impl AppKit didn't make: the traced method shape on the wrong class.
+private nonisolated final class DecoyMenuImpl: NSObject {
+    private(set) var contextReads = 0
+
+    @objc func presentationContext() -> NSObject? {
+        contextReads += 1
+        return NSObject()
+    }
+}
+
+/// A menu whose `_cocoaImplIfExists` hands back the decoy. Never shown.
+private nonisolated final class DecoyImplMenu: NSMenu {
+    let decoy = DecoyMenuImpl()
+
+    @objc(_cocoaImplIfExists) func decoyImpl() -> NSObject? { decoy }
+}
+
 /// Unit tests for the guards around status-bar PullDown corner alignment (`MenuCornerAlignment`).
 @MainActor
 @Suite struct MenuCornerAlignmentTests {
@@ -81,6 +98,19 @@ import Testing
                 defaults: defaults
             )
             #expect(MenuCornerAlignment.currentPositioningRect(of: menu) == nil)
+        }
+    }
+
+    @Test func anImplOfAnotherClassIsNeverAskedForItsContext() {
+        withTestDefaults { defaults in
+            let menu = DecoyImplMenu(title: "Decoy")
+            MenuCornerAlignment.apply(
+                to: menu,
+                positioningRect: CGRect(x: 12, y: 0, width: 80, height: 22),
+                defaults: defaults
+            )
+            #expect(MenuCornerAlignment.currentPositioningRect(of: menu) == nil)
+            #expect(menu.decoy.contextReads == 0)
         }
     }
 

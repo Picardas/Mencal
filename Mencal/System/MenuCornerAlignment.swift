@@ -6,8 +6,9 @@ import os
 /// see `docs/architecture.md`) writing `NSContextMenuImpl.presentationContext.positioningRect` so
 /// AppKit's status-bar PullDown positioning aligns the menu's trailing edge to the status button's
 /// trailing corner when overflowing rightward instead of clamping to the screen edge.
-/// Verifies `_cocoaImplIfExists`, `presentationContext`, and `setPositioningRect:` type encodings
-/// via `ObjCSignature` before calling, falling back to AppKit defaults on any mismatch.
+/// Verifies `_cocoaImplIfExists`, the `NSContextMenuImpl` class before reading its
+/// `presentationContext`, and `presentationContext` / `setPositioningRect:` type encodings via
+/// `ObjCSignature` before calling, falling back to AppKit defaults on any mismatch.
 enum MenuCornerAlignment {
     static let supportedMajors = 27...27
     static let implClassName = "NSContextMenuImpl"
@@ -115,6 +116,9 @@ enum MenuCornerAlignment {
         }
         let implClass: AnyClass = type(of: impl)
         let actualImplName = NSStringFromClass(implClass)
+        guard actualImplName == implClassName else {
+            return .failed("skipped: unexpected impl \(actualImplName)")
+        }
         let contextGetterMatches = ObjCSignature.matches(implClass, contextSelector, returns: "@", arguments: [])
         guard contextGetterMatches,
               let context = impl.perform(contextSelector)?.takeUnretainedValue() as? NSObject else {

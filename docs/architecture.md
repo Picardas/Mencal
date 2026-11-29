@@ -23,7 +23,7 @@ All three hooks are gated to macOS 27 (`supportedMajors = 27...27`, approved 22 
 |---|---|---|
 | `MenuGlassCorner` | Sets menu corner radius to `16` pt instead of `12` pt | Targets `NSGlassEffectView` inside `AppKit._NSGlassEffectWindow` only when `!isVisible && hasParent` and still at `12` pt (traced on macOS 27.2) |
 | `MenuGrayHighlight` | Uses neutral gray row highlight so calendar color bars keep their color | Verifies `NSMenu._cocoaImplIfExists` and `NSContextMenuImpl.presentationOptions` / `setPresentationOptions:` encodings via `ObjCSignature` before setting bit `2` (`unemphasizedHighlight`, traced on macOS 27.2.1) |
-| `MenuCornerAlignment` | Corner-flips status-bar PullDown menus to the button's trailing edge when overflowing | Verifies `NSMenu._cocoaImplIfExists`, `NSContextMenuImpl.presentationContext`, and `NSMenuContext.setPositioningRect:` encodings via `ObjCSignature` before writing button-local `positioningRect` (traced on macOS 27.2.1) |
+| `MenuCornerAlignment` | Corner-flips status-bar PullDown menus to the button's trailing edge when overflowing | Verifies `NSMenu._cocoaImplIfExists`, the `NSContextMenuImpl` class before reading `presentationContext`, then the `NSMenuContext` class and the `presentationContext` / `setPositioningRect:` encodings via `ObjCSignature` before writing button-local `positioningRect` (traced on macOS 27.2.1) |
 
 ## Kill Switches
 
