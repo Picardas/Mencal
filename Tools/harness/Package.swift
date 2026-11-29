@@ -5,7 +5,11 @@
 // run `Tools/test-unit.sh` (or `swift test` there).
 import PackageDescription
 let settings: [SwiftSetting] = [
-    .defaultIsolation(MainActor.self), .enableUpcomingFeature("MemberImportVisibility"),
+    .defaultIsolation(MainActor.self),
+    .enableUpcomingFeature("MemberImportVisibility"),
+    // What SWIFT_APPROACHABLE_CONCURRENCY = YES adds in Swift 6 mode (the other three it names are on in Swift 6).
+    .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+    .enableUpcomingFeature("InferIsolatedConformances"),
 ]
 let package = Package(
     name: "MencalHarness",

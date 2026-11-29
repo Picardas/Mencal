@@ -10,7 +10,7 @@ See [Architecture, Security & Signing](docs/architecture.md) for prerequisites, 
 ## Conventions
 
 - **Pure Foundation `Mencal/Model/`:** Keep AppKit out of `Mencal/Model/` so model types stay free of UI dependencies.
-- **Swift 6 concurrency:** Builds use Swift 6 with `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` and `SWIFT_APPROACHABLE_CONCURRENCY = YES`. Keep pure model types `nonisolated` and `Sendable`, run all EventKit work on `EventReader`'s serial `DispatchSerialQueue`, honor task cancellation on async reads, and avoid `Task.detached` with `nonisolated(unsafe)`.
+- **Swift 6 concurrency:** Builds use Swift 6 with `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` and `SWIFT_APPROACHABLE_CONCURRENCY = YES` (the harness's `Package.swift` enables the same `NonisolatedNonsendingByDefault` and `InferIsolatedConformances`). Keep pure model types `nonisolated` and `Sendable`, run all EventKit work on `EventReader`'s serial `DispatchSerialQueue`, honor task cancellation on async reads, and avoid `Task.detached` with `nonisolated(unsafe)`.
 - **Logging:** Use `Logger(category:)` from `Mencal/System/Log.swift` (subsystem `com.picardas.Mencal`). Annotate interpolations explicitly (`.private` for user/calendar text, `.public` for enums, counts, and error codes). Avoid silent `try?` on system calls; log errors and fall back cleanly.
 - **US English:** Use US English in code, comments, docs, and `Localizable.xcstrings`. Dates and calendar systems follow the user's Language & Region via `CFBundleAllowMixedLocalizations`.
 
