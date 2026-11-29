@@ -74,12 +74,42 @@ import Testing
         "facetime://alice:%70w@example.com",
         "facetime-audio://alice:secret@example.com",
         "facetime://alice@example.com:443",
+        "https://evil.com%2F.zoom.us/j/123456789",
+        "https://evil.com%23.zoom.us/j/123456789",
+        "https://evil.com%3F.zoom.us/j/123456789",
+        "https://evil.com%3A80.zoom.us/j/123456789",
+        "https://evil.com%00.zoom.us/j/123456789",
+        "zoommtg://evil.com%2F.zoom.us/join?confno=123",
+        "https://zo%6Fm.us/j/123456789",
+        "https://us02web%2Ezoom.us/j/123456789",
+        "https://a..zoom.us/j/123456789",
+        "https://.zoom.us/j/123456789",
+        "https://zoom.us./j/123456789",
+        "https://a_b.zoom.us/j/123456789",
     ])
     func rejectsUnsafeOrUntrustedURLs(raw: String) {
         if let url = URL(string: raw) {
             #expect(MeetingLink.validated(url) == nil)
         }
         #expect(MeetingLink.extract(from: raw) == nil)
+    }
+
+    @Test func internationalizedSubdomainsAreComparedInTheirASCIIForm() throws {
+        for raw in ["https://münchen.zoom.us/j/123456789", "https://xn--mnchen-3ya.zoom.us/j/123456789"] {
+            let url = try #require(URL(string: raw))
+            #expect(MeetingLink.validated(url) == url, "Expected \(raw) to be allowed")
+            #expect(MeetingLink.venueLabel(for: url) == "Zoom")
+        }
+        // Cyrillic "о" look-alikes encode to a different punycode host.
+        let lookalike = try #require(URL(string: "https://z\u{043E}\u{043E}m.us/j/123456789"))
+        #expect(MeetingLink.validated(lookalike) == nil)
+    }
+
+    @Test func uppercaseSchemesAndHostsStillMatch() throws {
+        for raw in ["HTTPS://ZOOM.US/j/81234567890", "https://US02WEB.Zoom.us/j/81234567890"] {
+            let url = try #require(URL(string: raw))
+            #expect(MeetingLink.validated(url) == url, "Expected \(raw) to be allowed")
+        }
     }
 
     @Test func rejectsEmbeddedAllowedURLInsideUntrustedToken() {
@@ -189,6 +219,7 @@ import Testing
             "http://zoom.us/j/123",
             "https://evilzoom.us/j/123",
             "https://zoom.us.evil.com/j/123",
+            "https://evil.com%2F.zoom.us/j/123",
             "https://sub.meet.google.com/abc-defg-hij",
             "https://fake.facetime.apple.com/join/abc",
             "https://example.com/meeting",

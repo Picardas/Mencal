@@ -53,7 +53,7 @@ nonisolated enum MeetingLink {
     }
 
     /// Validates a single URL against the allowlist, rejecting unsafe schemes,
-    /// userinfo spoofing, control/formatting characters, and untrusted hosts.
+    /// userinfo spoofing, control/formatting characters, and untrusted or non-LDH hosts.
     static func validated(_ url: URL) -> URL? {
         let raw = url.absoluteString
         guard !raw.isEmpty,
@@ -166,13 +166,29 @@ nonisolated enum MeetingLink {
         return false
     }
 
+    /// The host in its IDNA ASCII form (`encodedHost`), lowercased, or `nil` unless it is letters,
+    /// digits, and hyphens only. Matching the decoded `host` would let percent-escaped delimiters
+    /// through, e.g. `evil.com%2F.zoom.us` decodes to `evil.com/.zoom.us`.
     private static func normalizedHost(from components: URLComponents) -> String? {
-        guard let host = components.host?.lowercased(),
-              !host.isEmpty,
-              !host.contains("@"),
-              !host.contains("\\")
-        else { return nil }
+        guard let host = components.encodedHost?.lowercased(), isLDHHost(host) else { return nil }
         return host
+    }
+
+    /// Whether `host` is a lowercase ASCII letter-digit-hyphen name: at most 253 bytes, with labels
+    /// of 1–63 bytes that neither start nor end with `-`. Rejects percent escapes, `_`, empty labels,
+    /// and trailing dots.
+    private static func isLDHHost(_ host: String) -> Bool {
+        guard !host.isEmpty, host.utf8.count <= 253 else { return false }
+        return host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
+            (1...63).contains(label.utf8.count)
+                && label.first != "-"
+                && label.last != "-"
+                && label.utf8.allSatisfy { byte in
+                    (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+                        || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+                        || byte == UInt8(ascii: "-")
+                }
+        }
     }
 
     private static func isAllowedHTTPSHost(_ host: String, path: String) -> Bool {
