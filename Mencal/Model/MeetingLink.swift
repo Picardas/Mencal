@@ -134,17 +134,57 @@ nonisolated enum MeetingLink {
         return url
     }
 
+    /// Accepts a FaceTime link only when it names one phone number or email address, with no
+    /// password, port, path, query, or fragment. Uses the percent-encoded parts so an escape never
+    /// passes as a target character.
     private static func validateFaceTime(url: URL, components: URLComponents) -> URL? {
-        guard components.password == nil,
-              components.percentEncodedPassword == nil,
-              components.port == nil
+        guard components.percentEncodedPassword == nil,
+              components.port == nil,
+              components.percentEncodedQuery == nil,
+              components.percentEncodedFragment == nil
         else { return nil }
-        let targetParts = [components.user, components.host, components.path]
-            .compactMap { $0 }
-            .joined()
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !targetParts.isEmpty else { return nil }
-        return url
+        let target: String
+        if let host = components.percentEncodedHost {
+            // `facetime://+15551234567` or `facetime://alice@example.com`
+            let path = components.percentEncodedPath
+            guard path.isEmpty || path == "/" else { return nil }
+            target = components.percentEncodedUser.map { "\($0)@\(host)" } ?? host
+        } else {
+            // `facetime:+15551234567`, as an event's URL may carry it
+            guard components.percentEncodedUser == nil else { return nil }
+            target = components.percentEncodedPath
+        }
+        return isPhoneTarget(target) || isEmailTarget(target) ? url : nil
+    }
+
+    /// Digits a FaceTime phone number may have: E.164's maximum of 15, and at least 7, so emergency,
+    /// short, and service codes (`911`, `112`, `*#67`) never get a Join button.
+    static let faceTimeDigitRange = 7...15
+
+    /// An optional leading `+`, then ASCII digit groups joined by single hyphens.
+    private static func isPhoneTarget(_ target: String) -> Bool {
+        let body = target.hasPrefix("+") ? target.dropFirst() : Substring(target)
+        let groups = body.split(separator: "-", omittingEmptySubsequences: false)
+        guard groups.allSatisfy({ group in
+            !group.isEmpty && group.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+        }) else { return false }
+        return faceTimeDigitRange.contains(groups.reduce(0) { $0 + $1.utf8.count })
+    }
+
+    /// One `@` between an ASCII local part (letters, digits, `.`, `_`, `+`, `-`) and a dotted LDH domain.
+    private static func isEmailTarget(_ target: String) -> Bool {
+        let parts = target.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2,
+              (1...64).contains(parts[0].utf8.count),
+              parts[0].utf8.allSatisfy({ byte in
+                  (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+                      || (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+                      || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+                      || ".-_+".utf8.contains(byte)
+              })
+        else { return false }
+        let domain = parts[1].lowercased()
+        return domain.contains(".") && isLDHHost(domain)
     }
 
     private static func hasUserInfo(components: URLComponents, raw: String) -> Bool {

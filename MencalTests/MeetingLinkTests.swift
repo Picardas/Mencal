@@ -23,6 +23,10 @@ import Testing
         "facetime://alice@example.com",
         "facetime://+15551234567",
         "facetime-audio://+15551234567",
+        "facetime://alice.bob+tag@mail.example.co.uk",
+        "facetime://+1-555-123-4567",
+        "facetime-audio://alice@example.com",
+        "facetime://+15551234567/",
     ])
     func allowsSupportedMeetingURLs(raw: String) throws {
         let url = try #require(URL(string: raw))
@@ -86,6 +90,24 @@ import Testing
         "https://.zoom.us/j/123456789",
         "https://zoom.us./j/123456789",
         "https://a_b.zoom.us/j/123456789",
+        "facetime://evil.com",
+        "facetime://evil.com/path",
+        "facetime://alice@example.com/extra",
+        "facetime://+15551234567?x=1",
+        "facetime://+15551234567#x",
+        "facetime://1900;tel",
+        "facetime://+1%20555%20123",
+        "facetime://%2B15551234567",
+        "facetime://alice%40example.com",
+        "facetime://a@b@c.com",
+        "facetime://*%2367",
+        "facetime://%23%2331%23",
+        "facetime://911",
+        "facetime-audio://112",
+        "facetime://+1--5551234567",
+        "facetime://1234567890123456",
+        "facetime://alice@localhost",
+        "facetime://alice@ex_ample.com",
     ])
     func rejectsUnsafeOrUntrustedURLs(raw: String) {
         if let url = URL(string: raw) {
@@ -110,6 +132,20 @@ import Testing
             let url = try #require(URL(string: raw))
             #expect(MeetingLink.validated(url) == url, "Expected \(raw) to be allowed")
         }
+    }
+
+    @Test func opaqueFaceTimeURLsFromTheEventURLAreValidated() throws {
+        let phone = try #require(URL(string: "facetime:+15551234567"))
+        #expect(MeetingLink.validated(phone) == phone)
+        for raw in ["facetime:alice@evil.com/x", "facetime:%2B15551234567"] {
+            let url = try #require(URL(string: raw))
+            #expect(MeetingLink.validated(url) == nil, "Expected \(raw) to be rejected")
+        }
+    }
+
+    @Test func zoomClientLinksPassTheirQueryToZoom() throws {
+        let url = try #require(URL(string: "zoommtg://zoom.us/join?action=join&confno=123&pwd=abc"))
+        #expect(MeetingLink.validated(url) == url)
     }
 
     @Test func rejectsEmbeddedAllowedURLInsideUntrustedToken() {
