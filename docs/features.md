@@ -4,7 +4,7 @@
 
 - **`Date` (default):** Shows weekday, day, and short month. Each part (weekday, day, month, year) can be configured, or you can enter a custom Unicode date pattern (up to 64 characters). Order and punctuation follow **System Settings › General › Language & Region**, while names follow your language.
 - **`Icon only`:** Compact calendar icon displaying today's day number.
-- **`Next event`:** Shows today's upcoming or in-progress timed event with a countdown (falling back to the date when none remain) and ticks once a minute. `Date` and `Icon only` modes use zero polling timers while the menu is closed.
+- **`Next event`:** Shows today's upcoming or in-progress timed event with a countdown (skipping all-day events and timed events lasting a day or more, and falling back to the date when none remain) and ticks once a minute. `Date` and `Icon only` modes use zero polling timers while the menu is closed.
 - **Locale & UI language:** Mencal's own UI strings are US English (`en`), while dates, numerals, and calendar systems follow your macOS Language & Region (`CFBundleAllowMixedLocalizations`), matching Calendar.app.
 
 ## Month Grid

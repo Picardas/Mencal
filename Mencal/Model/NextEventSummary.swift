@@ -12,9 +12,10 @@ nonisolated struct NextEventSummary: Equatable, Sendable {
 
     /// Picks today's most relevant timed event at `now` and formats its countdown label.
     ///
-    /// Ignores all-day events, finished events (`end <= now`), and events starting tomorrow or
-    /// later. An upcoming event starting within 15 minutes takes priority over an in-progress
-    /// event.
+    /// Ignores all-day and multi-day events (timed events lasting a calendar day or more, see
+    /// `CalendarEvent.isAllDayOrMultiDay(in:)`), finished events (`end <= now`), and events
+    /// starting tomorrow or later. An upcoming event starting within 15 minutes takes priority
+    /// over an in-progress event.
     static func summarize(
         events: [CalendarEvent],
         now: Date,
@@ -23,7 +24,7 @@ nonisolated struct NextEventSummary: Equatable, Sendable {
     ) -> NextEventSummary? {
         let tomorrowStart = nextDayStart(after: calendar.startOfDay(for: now), calendar: calendar)
         let candidates = events
-            .filter { !$0.isAllDay && $0.end > now && $0.start < tomorrowStart }
+            .filter { !$0.isAllDayOrMultiDay(in: calendar) && $0.end > now && $0.start < tomorrowStart }
             .sorted(by: CalendarStore.displayOrder)
 
         let inProgress = candidates.first { $0.start <= now }

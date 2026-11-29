@@ -226,4 +226,70 @@ import Testing
         let blankSummary = NextEventSummary.summarize(events: [event(start, end, title: "   ")], now: now, calendar: calendar)
         #expect(blankSummary?.label == " · in 10m")
     }
+
+    // MARK: - Multi-day events
+
+    /// A hotel stay from Monday 15:00 to Thursday 11:00.
+    private func hotel(in calendar: Calendar) -> CalendarEvent {
+        event(date(calendar, 2026, 11, 23, 15, 0), date(calendar, 2026, 11, 26, 11, 0), title: "Hotel")
+    }
+
+    @Test func aMultiDayTimedEventInProgressDoesNotHideTodaysNextEvent() {
+        let now = date(calendar, 2026, 11, 24, 10, 0)
+        let meeting = event(date(calendar, 2026, 11, 24, 14, 0), date(calendar, 2026, 11, 24, 15, 0), title: "Meeting")
+        let summary = NextEventSummary.summarize(events: [hotel(in: calendar), meeting], now: now, calendar: calendar)
+        #expect(summary?.event == meeting)
+        #expect(summary?.isInProgress == false)
+        #expect(summary?.minutesUntilStart == 240)
+        #expect(summary?.label == "Meeting · in 4h")
+    }
+
+    @Test func aMultiDayTimedEventAloneFallsBackToNoSummary() {
+        let stay = hotel(in: calendar)
+        for now in [
+            date(calendar, 2026, 11, 23, 13, 0), // before it starts
+            date(calendar, 2026, 11, 24, 10, 0), // a middle day
+            date(calendar, 2026, 11, 26, 10, 30), // the last day, before it ends
+        ] {
+            #expect(NextEventSummary.summarize(events: [stay], now: now, calendar: calendar) == nil)
+        }
+    }
+
+    @Test func aShortEventInProgressStillWinsDuringAMultiDayEvent() {
+        let now = date(calendar, 2026, 11, 24, 10, 0)
+        let workshop = event(date(calendar, 2026, 11, 24, 9, 30), date(calendar, 2026, 11, 24, 11, 0), title: "Workshop")
+        let summary = NextEventSummary.summarize(events: [hotel(in: calendar), workshop], now: now, calendar: calendar)
+        #expect(summary?.event == workshop)
+        #expect(summary?.label == "Workshop · Now")
+    }
+
+    @Test func anEventLastingExactlyOneCalendarDayIsSkippedButOneMinuteShorterIsShown() {
+        let now = date(calendar, 2026, 11, 20, 10, 0)
+        let start = date(calendar, 2026, 11, 20, 9, 0)
+        let wholeDay = event(start, date(calendar, 2026, 11, 21, 9, 0), title: "Shift")
+        #expect(NextEventSummary.summarize(events: [wholeDay], now: now, calendar: calendar) == nil)
+
+        let almost = event(start, date(calendar, 2026, 11, 21, 8, 59), title: "Shift")
+        #expect(NextEventSummary.summarize(events: [almost], now: now, calendar: calendar)?.label == "Shift · Now")
+    }
+
+    @Test func multiDayClassificationFollowsTheWallClockAcrossDaylightSavingChanges() {
+        // Spring forward on 2026-03-29: 23 hours elapsed, but a whole calendar day.
+        let spring = event(date(calendar, 2026, 3, 28, 12, 0), date(calendar, 2026, 3, 29, 12, 0), title: "Spring")
+        #expect(NextEventSummary.summarize(events: [spring], now: date(calendar, 2026, 3, 29, 10, 0), calendar: calendar) == nil)
+
+        // Fall back on 2026-10-25: 24.5 hours elapsed, but short of 12:00 the next day.
+        let fall = event(date(calendar, 2026, 10, 24, 12, 0), date(calendar, 2026, 10, 25, 11, 30), title: "Fall")
+        let fallSummary = NextEventSummary.summarize(events: [fall], now: date(calendar, 2026, 10, 25, 10, 0), calendar: calendar)
+        #expect(fallSummary?.label == "Fall · Now")
+    }
+
+    @Test func skipsMultiDayEventsInATimeZoneEastOfUTC() {
+        let tokyo = gregorian("Asia/Tokyo")
+        let now = date(tokyo, 2026, 11, 24, 10, 0)
+        let meeting = event(date(tokyo, 2026, 11, 24, 14, 0), date(tokyo, 2026, 11, 24, 15, 0), title: "Meeting")
+        let summary = NextEventSummary.summarize(events: [hotel(in: tokyo), meeting], now: now, calendar: tokyo)
+        #expect(summary?.event == meeting)
+        #expect(summary?.label == "Meeting · in 4h")
+    }
 }
