@@ -40,33 +40,74 @@ final class MenuAgendaSession {
         expandedDisclosureItems[ObjectIdentifier(disclosureItem)] = items
     }
 
-    /// Shows, hides, or lazily inserts the items beneath `disclosureItem` inside `menu`.
+    /// Shows, hides, or lazily inserts the items beneath `disclosureItem` inside `menu`. When
+    /// expanding, `fits` (nil: no limit) says whether the menu still fits the screen; the section
+    /// then gets only as many rows as fit in the room left, without moving anything else.
     func toggleDisclosure(
         after disclosureItem: NSMenuItem,
         in menu: NSMenu,
         isExpanded: Bool,
-        buildItems: () -> [NSMenuItem]
+        fits: (() -> Bool)? = nil,
+        rows: () -> DayEventMenuItems.DisclosureRows
     ) {
         let key = ObjectIdentifier(disclosureItem)
-        if isExpanded {
-            if let existing = expandedDisclosureItems[key] {
-                existing.forEach { $0.isHidden = false }
-                return
-            }
-            let built = buildItems()
-            guard !built.isEmpty else { return }
-            let disclosureIndex = menu.index(of: disclosureItem)
-            guard disclosureIndex >= 0 else { return }
-            var insertAt = disclosureIndex + 1
-            for item in built {
-                menu.insertItem(item, at: insertAt)
-                insertAt += 1
-            }
-            expandedDisclosureItems[key] = built
-            eventItems.append(contentsOf: built)
-        } else {
+        guard isExpanded else {
             expandedDisclosureItems[key]?.forEach { $0.isHidden = true }
+            return
         }
+        if let existing = expandedDisclosureItems[key] {
+            existing.forEach { $0.isHidden = false }
+            // Another section may have taken the room since these rows were fitted.
+            guard let fits, !fits() else { return }
+            removeExpanded(key, from: menu)
+        }
+        let content = rows()
+        var shown = content.allItems
+        guard !shown.isEmpty, menu.index(of: disclosureItem) >= 0 else { return }
+        insert(shown, after: disclosureItem, in: menu)
+        if let fits, !fits() {
+            var shownLimit = content.count
+            let limit = DayAgendaLogic.largestFittingCount(upTo: content.count - 1) { candidate in
+                remove(shown, from: menu)
+                shown = content.items(candidate)
+                shownLimit = candidate
+                insert(shown, after: disclosureItem, in: menu)
+                return fits()
+            }
+            if shownLimit != limit {
+                remove(shown, from: menu)
+                shown = content.items(limit)
+                insert(shown, after: disclosureItem, in: menu)
+            }
+        }
+        guard !shown.isEmpty else { return }
+        expandedDisclosureItems[key] = shown
+        eventItems.append(contentsOf: shown)
+    }
+
+    private func insert(_ items: [NSMenuItem], after disclosureItem: NSMenuItem, in menu: NSMenu) {
+        var index = menu.index(of: disclosureItem) + 1
+        guard index > 0 else { return }
+        for item in items {
+            menu.insertItem(item, at: index)
+            index += 1
+        }
+    }
+
+    private func remove(_ items: [NSMenuItem], from menu: NSMenu) {
+        if let current = highlightedPillView, items.contains(where: { $0.view === current }) {
+            clearHighlight()
+        }
+        for item in items where item.menu === menu {
+            menu.removeItem(item)
+        }
+    }
+
+    /// Removes the rows expanded under the disclosure keyed `key` from `menu` and from tracking.
+    private func removeExpanded(_ key: ObjectIdentifier, from menu: NSMenu) {
+        guard let items = expandedDisclosureItems.removeValue(forKey: key) else { return }
+        remove(items, from: menu)
+        eventItems.removeAll { item in items.contains { $0 === item } }
     }
 
     /// Updates the active pill highlight to match the menu's currently highlighted `item`,

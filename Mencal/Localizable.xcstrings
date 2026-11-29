@@ -60,6 +60,29 @@
         }
       }
     },
+    "%lld more earlier events" : {
+      "comment" : "Submenu item under the expanded earlier-events section; holds the finished events that don't fit in the menu.",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld more earlier event"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld more earlier events"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld more events" : {
       "comment" : "Submenu item below the selected day's events; holds the events that don't fit in the menu.",
       "localizations" : {

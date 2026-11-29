@@ -16,6 +16,35 @@ enum DayEventMenuItems {
         let rows: [NSMenuItem]
     }
 
+    /// An inline disclosure's rows, sliced to however many fit on screen.
+    struct DisclosureRows {
+        /// Rows the section can show, not counting day headers or an overflow item.
+        let count: Int
+        /// The items for `limit` rows (`0...count`), with any day headers or overflow item.
+        let items: (_ limit: Int) -> [NSMenuItem]
+
+        /// The items for every row.
+        var allItems: [NSMenuItem] { items(count) }
+    }
+
+    /// `groups`' sub-headers and rows up to `maxRows` rows (all when nil), dropping trailing
+    /// groups rather than leaving a sub-header without rows.
+    static func visibleUpcomingItems(_ groups: [UpcomingGroup], maxRows: Int? = nil) -> [NSMenuItem] {
+        guard !groups.isEmpty else { return [] }
+        var remaining = maxRows ?? groups.reduce(0) { $0 + $1.rows.count }
+        guard remaining > 0 else { return [] }
+        var items: [NSMenuItem] = []
+        for group in groups {
+            let taken = Array(group.rows.prefix(remaining))
+            guard !taken.isEmpty else { break }
+            items.append(group.header)
+            items.append(contentsOf: taken)
+            remaining -= taken.count
+            if remaining == 0 { break }
+        }
+        return items
+    }
+
     /// Convenience helper building all items up to `limit` (ignoring overflow screen trimming).
     static func items(
         for selection: DaySelection,
@@ -30,8 +59,8 @@ enum DayEventMenuItems {
         openCalendar: Selector,
         onOpenEvent: ((CalendarEvent) -> Void)? = nil,
         onJoinMeeting: ((URL) -> Void)? = nil,
-        onToggleEarlier: ((NSMenuItem, Bool, @escaping () -> [NSMenuItem]) -> Void)? = nil,
-        onToggleUpcoming: ((NSMenuItem, Bool, @escaping () -> [NSMenuItem]) -> Void)? = nil
+        onToggleEarlier: ((NSMenuItem, Bool, @escaping () -> DisclosureRows) -> Void)? = nil,
+        onToggleUpcoming: ((NSMenuItem, Bool, @escaping () -> DisclosureRows) -> Void)? = nil
     ) -> [NSMenuItem] {
         parts(
             for: selection,
@@ -79,19 +108,7 @@ enum DayEventMenuItems {
         }
 
         func visibleUpcomingItems(maxRows: Int? = nil) -> [NSMenuItem] {
-            guard !upcomingGroups.isEmpty else { return [] }
-            var remaining = maxRows ?? totalUpcomingGroupRows
-            guard remaining > 0 else { return [] }
-            var items: [NSMenuItem] = []
-            for group in upcomingGroups {
-                let taken = Array(group.rows.prefix(remaining))
-                guard !taken.isEmpty else { break }
-                items.append(group.header)
-                items.append(contentsOf: taken)
-                remaining -= taken.count
-                if remaining == 0 { break }
-            }
-            return items
+            DayEventMenuItems.visibleUpcomingItems(upcomingGroups, maxRows: maxRows)
         }
 
         func items(
@@ -133,8 +150,8 @@ enum DayEventMenuItems {
         openCalendar: Selector,
         onOpenEvent: ((CalendarEvent) -> Void)? = nil,
         onJoinMeeting: ((URL) -> Void)? = nil,
-        onToggleEarlier: ((NSMenuItem, Bool, @escaping () -> [NSMenuItem]) -> Void)? = nil,
-        onToggleUpcoming: ((NSMenuItem, Bool, @escaping () -> [NSMenuItem]) -> Void)? = nil
+        onToggleEarlier: ((NSMenuItem, Bool, @escaping () -> DisclosureRows) -> Void)? = nil,
+        onToggleUpcoming: ((NSMenuItem, Bool, @escaping () -> DisclosureRows) -> Void)? = nil
     ) -> Parts? {
         guard let state = DayAgendaLogic.state(for: selection, limit: maxLimit) else { return nil }
         let split = selection.split
@@ -254,6 +271,22 @@ enum DayEventMenuItems {
             return item
         }
 
+        /// Every past row is built once; the most recent `limit` stay inline, below a lazy
+        /// "N more earlier events" submenu holding the rest.
+        func earlierRows(_ pastEvents: [CalendarEvent], target: AnyObject?) -> DisclosureRows {
+            let rows = pastEvents.map { inlineEventItem($0, on: selection.day, isUpcoming: false, target: target) }
+            return DisclosureRows(count: rows.count) { [weak target] limit in
+                let split = DayAgendaLogic.earlierRows(pastEvents, inlineLimit: limit)
+                let inline = Array(rows.suffix(split.inline.count))
+                guard !split.overflow.isEmpty else { return inline }
+                let title = DayAgendaLogic.moreEarlierLabel(count: split.overflow.count)
+                let overflow = LazySubmenu.item(title: title) { [weak target] in
+                    split.overflow.map { submenuEventItem($0, on: selection.day, target: target) }
+                }
+                return [overflow] + inline
+            }
+        }
+
         let headerParts = DayAgendaLogic.dayHeaderParts(
             for: selection.day,
             today: selection.today,
@@ -292,7 +325,7 @@ enum DayEventMenuItems {
             ) { [weak disclosureItem, weak target] isExpanded in
                 guard let disclosureItem else { return }
                 onToggleEarlier?(disclosureItem, isExpanded) {
-                    pastEvents.map { inlineEventItem($0, on: selection.day, isUpcoming: false, target: target) }
+                    earlierRows(pastEvents, target: target)
                 }
             }
             earlierDisclosure.append(disclosureItem)
@@ -316,7 +349,10 @@ enum DayEventMenuItems {
             ) { [weak item, weak target] isExpanded in
                 guard let item else { return }
                 onToggleUpcoming?(item, isExpanded) {
-                    buildUpcomingGroups(target: target).flatMap { [$0.header] + $0.rows }
+                    let groups = buildUpcomingGroups(target: target)
+                    return DisclosureRows(count: groups.reduce(0) { $0 + $1.rows.count }) { limit in
+                        visibleUpcomingItems(groups, maxRows: limit)
+                    }
                 }
             }
             upcomingDisclosure = item

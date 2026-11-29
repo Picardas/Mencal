@@ -266,6 +266,36 @@ enum DayAgendaLogic {
         String(localized: "\(count) more events")
     }
 
+    nonisolated static func moreEarlierLabel(count: Int) -> String {
+        String(localized: "\(count) more earlier events")
+    }
+
+    /// Splits today's finished events for an expanded earlier section with room for `inlineLimit`
+    /// rows: the most recent stay inline (just above the upcoming rows), the earliest overflow.
+    nonisolated static func earlierRows(
+        _ past: [CalendarEvent],
+        inlineLimit: Int
+    ) -> (overflow: [CalendarEvent], inline: [CalendarEvent]) {
+        let inlineCount = min(max(inlineLimit, 0), past.count)
+        return (Array(past.dropLast(inlineCount)), Array(past.suffix(inlineCount)))
+    }
+
+    /// The most rows, `0...count`, for which `fits` holds, by binary search; `fits` must hold for
+    /// every count below one it holds for. Zero when nothing fits.
+    nonisolated static func largestFittingCount(upTo count: Int, fits: (Int) -> Bool) -> Int {
+        var low = 0
+        var high = max(count, 0)
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if fits(mid) {
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        return low
+    }
+
     nonisolated static func emptyMessageText(_ message: EmptyMessage) -> String {
         switch message {
         case .noEvents: String(localized: "No events")

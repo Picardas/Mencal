@@ -57,6 +57,43 @@ import Testing
         #expect(DayAgendaLogic.moreLabel(count: state.moreCount) == String(localized: "\(9) more events"))
     }
 
+    @Test func earlierRowsKeepTheMostRecentInlineAndOverflowTheRest() {
+        let past = (8..<13).map { meeting($0, title: "Past \($0)") }
+        let split = DayAgendaLogic.earlierRows(past, inlineLimit: 2)
+        #expect(split.overflow.map(\.title) == ["Past 8", "Past 9", "Past 10"])
+        #expect(split.inline.map(\.title) == ["Past 11", "Past 12"])
+
+        let all = DayAgendaLogic.earlierRows(past, inlineLimit: 9)
+        #expect(all.overflow.isEmpty)
+        #expect(all.inline == past)
+
+        let none = DayAgendaLogic.earlierRows(past, inlineLimit: 0)
+        #expect(none.overflow == past)
+        #expect(none.inline.isEmpty)
+        #expect(DayAgendaLogic.moreEarlierLabel(count: 3) == String(localized: "\(3) more earlier events"))
+    }
+
+    @Test func largestFittingCountFindsTheMostRowsThatFit() {
+        for height in stride(from: 0, through: 500, by: 7) {
+            let fits = { (rows: Int) in rows * 40 <= height }
+            let linear = (0...10).last(where: fits) ?? 0
+            #expect(DayAgendaLogic.largestFittingCount(upTo: 10, fits: fits) == linear)
+        }
+        #expect(DayAgendaLogic.largestFittingCount(upTo: 0) { _ in true } == 0)
+        #expect(DayAgendaLogic.largestFittingCount(upTo: 6) { _ in true } == 6)
+        #expect(DayAgendaLogic.largestFittingCount(upTo: 6) { _ in false } == 0)
+    }
+
+    @Test func largestFittingCountProbesLogarithmically() {
+        var probes = 0
+        let limit = DayAgendaLogic.largestFittingCount(upTo: 100) { rows in
+            probes += 1
+            return rows <= 37
+        }
+        #expect(limit == 37)
+        #expect(probes <= 8)
+    }
+
     @Test func eventsBeyondTheCapCountTowardMoreAndLinkToCalendar() throws {
         let events = (0..<(EventLayout.maxEventsPerDay + 5)).map { _ in meeting(15) }
         let state = try agendaState(events, now: date(calendar, 2026, 11, 20, 7))

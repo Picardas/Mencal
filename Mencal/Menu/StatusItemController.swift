@@ -487,26 +487,35 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             onJoinMeeting: { url in
                 MeetingLinkOpener.open(url)
             },
-            onToggleEarlier: { [weak self] disclosureItem, isExpanded, buildItems in
+            onToggleEarlier: { [weak self] disclosureItem, isExpanded, rows in
                 guard let self else { return }
                 self.agendaSession.toggleDisclosure(
                     after: disclosureItem,
                     in: self.menu,
                     isExpanded: isExpanded,
-                    buildItems: buildItems
+                    fits: self.menuFits,
+                    rows: rows
                 )
             },
-            onToggleUpcoming: { [weak self, defaults] disclosureItem, isExpanded, buildItems in
+            onToggleUpcoming: { [weak self, defaults] disclosureItem, isExpanded, rows in
                 MenuAgendaSession.setUpcomingExpanded(isExpanded, defaults: defaults)
                 guard let self else { return }
                 self.agendaSession.toggleDisclosure(
                     after: disclosureItem,
                     in: self.menu,
                     isExpanded: isExpanded,
-                    buildItems: buildItems
+                    fits: self.menuFits,
+                    rows: rows
                 )
             }
         )
+    }
+
+    /// Whether the menu still fits the screen with the footer visible; nil without a calendar view.
+    private var menuFits: (() -> Bool)? {
+        guard calendarItem.view != nil, let height = screen?.visibleFrame.height else { return nil }
+        let menu = menu
+        return { menu.size.height <= height - Self.screenMargin }
     }
 
     private func replaceEventItems(with items: [NSMenuItem]) {

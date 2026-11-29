@@ -18,6 +18,25 @@ import Testing
         return (menu, eventsEndSeparator, footer)
     }
 
+    /// Plain rows for a disclosure; a limit keeps the last rows, as the earlier section does.
+    private func rows(_ items: [NSMenuItem]) -> DayEventMenuItems.DisclosureRows {
+        DayEventMenuItems.DisclosureRows(count: items.count) { Array(items.suffix($0)) }
+    }
+
+    /// Earlier-style rows: fresh items each call, and below `count` the last rows under a "More" item.
+    private func overflowingRows(_ count: Int, prefix: String) -> DayEventMenuItems.DisclosureRows {
+        let items = (0..<count).map { NSMenuItem(title: "\(prefix) \($0)", action: nil, keyEquivalent: "") }
+        return DayEventMenuItems.DisclosureRows(count: count) { limit in
+            let inline = Array(items.suffix(limit))
+            guard limit < count else { return inline }
+            return [NSMenuItem(title: "\(prefix) more", action: nil, keyEquivalent: "")] + inline
+        }
+    }
+
+    private func visibleCount(_ menu: NSMenu) -> Int {
+        menu.items.filter { !$0.isHidden }.count
+    }
+
     private func pillItem(title: String) -> (item: NSMenuItem, view: MenuPillHighlightView) {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         let view = MenuPillHighlightView(frame: NSRect(x: 0, y: 0, width: 280, height: 28))
@@ -66,7 +85,7 @@ import Testing
         let pastRow = NSMenuItem(title: "Past", action: nil, keyEquivalent: "")
         session.toggleDisclosure(after: earlier, in: menu, isExpanded: true) {
             earlierBuildCount += 1
-            return [pastRow]
+            return rows([pastRow])
         }
         #expect(earlierBuildCount == 1)
         #expect(menu.index(of: pastRow) == menu.index(of: earlier) + 1)
@@ -78,14 +97,14 @@ import Testing
         #expect(session.expandedDisclosureItems[ObjectIdentifier(upcoming)] == [prebuiltUpcoming])
 
         // Collapsing one disclosure hides only its items and preserves the other.
-        session.toggleDisclosure(after: earlier, in: menu, isExpanded: false) { [] }
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: false) { rows([]) }
         #expect(pastRow.isHidden)
         #expect(!prebuiltUpcoming.isHidden)
 
         // Re-expanding reuses cached rows without calling buildItems again.
         session.toggleDisclosure(after: earlier, in: menu, isExpanded: true) {
             earlierBuildCount += 1
-            return [NSMenuItem(title: "ShouldNotBeBuilt", action: nil, keyEquivalent: "")]
+            return rows([NSMenuItem(title: "ShouldNotBeBuilt", action: nil, keyEquivalent: "")])
         }
         #expect(earlierBuildCount == 1)
         #expect(!pastRow.isHidden)
@@ -107,7 +126,7 @@ import Testing
         var built = false
         session.toggleDisclosure(after: detached, in: menu, isExpanded: true) {
             built = true
-            return [NSMenuItem(title: "Child", action: nil, keyEquivalent: "")]
+            return rows([NSMenuItem(title: "Child", action: nil, keyEquivalent: "")])
         }
         #expect(built)
         #expect(session.expandedDisclosureItems[ObjectIdentifier(detached)] == nil)
@@ -190,7 +209,7 @@ import Testing
 
         let past1 = NSMenuItem(title: "Morning run", action: nil, keyEquivalent: "")
         let past2 = NSMenuItem(title: "Stand-up", action: nil, keyEquivalent: "")
-        session.toggleDisclosure(after: earlier, in: menu, isExpanded: true) { [past1, past2] }
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: true) { rows([past1, past2]) }
 
         #expect(menu.index(of: header) == 2)
         #expect(menu.index(of: earlier) == 3)
@@ -203,11 +222,11 @@ import Testing
         #expect(menu.index(of: prebuiltUpcoming) == 10)
 
         // Collapsing & re-expanding Upcoming still targets prebuiltUpcoming despite earlier's shift.
-        session.toggleDisclosure(after: upcoming, in: menu, isExpanded: false) { [] }
+        session.toggleDisclosure(after: upcoming, in: menu, isExpanded: false) { rows([]) }
         #expect(prebuiltUpcoming.isHidden)
         #expect(!past1.isHidden)
 
-        session.toggleDisclosure(after: upcoming, in: menu, isExpanded: true) { [] }
+        session.toggleDisclosure(after: upcoming, in: menu, isExpanded: true) { rows([]) }
         #expect(!prebuiltUpcoming.isHidden)
 
         // Replace cleans up both expanded earlier items and shifted upcoming items.
@@ -228,15 +247,123 @@ import Testing
         session.replace(with: [header, earlier, liveRow, upcoming], in: menu, before: separator)
 
         let pastRow = NSMenuItem(title: "Morning run", action: nil, keyEquivalent: "")
-        session.toggleDisclosure(after: earlier, in: menu, isExpanded: true) { [pastRow] }
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: true) { rows([pastRow]) }
 
         let upcomingRow = NSMenuItem(title: "Sprint kickoff", action: nil, keyEquivalent: "")
-        session.toggleDisclosure(after: upcoming, in: menu, isExpanded: true) { [upcomingRow] }
+        session.toggleDisclosure(after: upcoming, in: menu, isExpanded: true) { rows([upcomingRow]) }
 
         #expect(menu.index(of: earlier) == 3)
         #expect(menu.index(of: pastRow) == 4)
         #expect(menu.index(of: liveRow) == 5)
         #expect(menu.index(of: upcoming) == 6)
         #expect(menu.index(of: upcomingRow) == 7)
+    }
+
+    @Test func expandingADisclosureInsertsOnlyTheRowsThatFit() {
+        let (menu, separator, footer) = makeMenu()
+        let session = MenuAgendaSession()
+        let header = NSMenuItem(title: "Today", action: nil, keyEquivalent: "")
+        let earlier = NSMenuItem(title: "10 earlier events", action: nil, keyEquivalent: "")
+        session.replace(with: [header, earlier], in: menu, before: separator)
+        #expect(visibleCount(menu) == 6)
+
+        var built: DayEventMenuItems.DisclosureRows?
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: true, fits: { self.visibleCount(menu) <= 10 }) {
+            let rows = overflowingRows(10, prefix: "Past")
+            built = rows
+            return rows
+        }
+
+        let shown = menu.items[(menu.index(of: earlier) + 1)..<menu.index(of: separator)].map(\.title)
+        #expect(shown == ["Past more", "Past 7", "Past 8", "Past 9"])
+        #expect(visibleCount(menu) == 10)
+        #expect(menu.items.last === footer)
+        #expect(session.eventItems.map(\.title) == ["Today", "10 earlier events"] + shown)
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(earlier)]?.map(\.title) == shown)
+        // Rows left out by the search aren't left in the menu.
+        let leftOut = (built?.allItems ?? []).prefix(7)
+        #expect(leftOut.allSatisfy { $0.menu == nil })
+        #expect(menu.items.filter { $0.title == "Past more" }.count == 1)
+    }
+
+    @Test func expandingWithoutAScreenLimitInsertsEveryRow() {
+        let (menu, separator, _) = makeMenu()
+        let session = MenuAgendaSession()
+        let earlier = NSMenuItem(title: "10 earlier events", action: nil, keyEquivalent: "")
+        session.replace(with: [earlier], in: menu, before: separator)
+
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: true) { overflowingRows(10, prefix: "Past") }
+
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(earlier)]?.count == 10)
+        #expect(!menu.items.contains { $0.title == "Past more" })
+        #expect(menu.index(of: separator) == menu.index(of: earlier) + 11)
+    }
+
+    @Test func collapsingHidesTheOverflowItemWithItsRows() {
+        let (menu, separator, _) = makeMenu()
+        let session = MenuAgendaSession()
+        let earlier = NSMenuItem(title: "10 earlier events", action: nil, keyEquivalent: "")
+        session.replace(with: [earlier], in: menu, before: separator)
+        let fits = { self.visibleCount(menu) <= 8 }
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: true, fits: fits) { overflowingRows(10, prefix: "Past") }
+        let expanded = session.expandedDisclosureItems[ObjectIdentifier(earlier)] ?? []
+        #expect(expanded.first?.title == "Past more")
+        #expect(expanded.count == 3)
+
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: false, fits: fits) { overflowingRows(10, prefix: "Past") }
+        #expect(expanded.allSatisfy { $0.isHidden })
+        #expect(visibleCount(menu) == 5)
+    }
+
+    @Test func reexpandingRefitsWhenTheCachedRowsNoLongerFit() {
+        let (menu, separator, footer) = makeMenu()
+        let session = MenuAgendaSession()
+        let header = NSMenuItem(title: "Today", action: nil, keyEquivalent: "")
+        let earlier = NSMenuItem(title: "10 earlier events", action: nil, keyEquivalent: "")
+        let upcoming = NSMenuItem(title: "Upcoming", action: nil, keyEquivalent: "")
+        session.replace(with: [header, earlier, upcoming], in: menu, before: separator)
+        let fits = { self.visibleCount(menu) <= 11 }
+        let earlierKey = ObjectIdentifier(earlier)
+
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: true, fits: fits) { overflowingRows(10, prefix: "Past") }
+        let firstFit = session.expandedDisclosureItems[earlierKey] ?? []
+        #expect(firstFit.map(\.title) == ["Past more", "Past 7", "Past 8", "Past 9"])
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: false, fits: fits) { overflowingRows(10, prefix: "Past") }
+
+        // Upcoming takes the room the collapsed earlier section gave back.
+        session.toggleDisclosure(after: upcoming, in: menu, isExpanded: true, fits: fits) { rows((0..<3).map {
+            NSMenuItem(title: "Next \($0)", action: nil, keyEquivalent: "")
+        }) }
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcoming)]?.count == 3)
+        #expect(visibleCount(menu) == 10)
+
+        // Re-expanding earlier no longer fits its cached rows, so it fits again in what's left.
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: true, fits: fits) { overflowingRows(10, prefix: "Past") }
+        #expect(firstFit.allSatisfy { $0.menu == nil })
+        #expect(!session.eventItems.contains { item in firstFit.contains { $0 === item } })
+        #expect(session.expandedDisclosureItems[earlierKey]?.map(\.title) == ["Past more"])
+        #expect(visibleCount(menu) == 11)
+        #expect(menu.items.last === footer)
+    }
+
+    @Test func aSectionWithNoRoomInsertsNothingAndRefitsOnTheNextExpand() {
+        let (menu, separator, _) = makeMenu()
+        let session = MenuAgendaSession()
+        let upcoming = NSMenuItem(title: "Upcoming", action: nil, keyEquivalent: "")
+        session.replace(with: [upcoming], in: menu, before: separator)
+        var room = 5
+        let fits = { self.visibleCount(menu) <= room }
+        let makeRows = { self.rows((0..<4).map { NSMenuItem(title: "Next \($0)", action: nil, keyEquivalent: "") }) }
+
+        session.toggleDisclosure(after: upcoming, in: menu, isExpanded: true, fits: fits, rows: makeRows)
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcoming)] == nil)
+        #expect(session.eventItems == [upcoming])
+        #expect(visibleCount(menu) == 5)
+
+        session.toggleDisclosure(after: upcoming, in: menu, isExpanded: false, fits: fits, rows: makeRows)
+        room = 7
+        session.toggleDisclosure(after: upcoming, in: menu, isExpanded: true, fits: fits, rows: makeRows)
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcoming)]?.map(\.title) == ["Next 2", "Next 3"])
+        #expect(visibleCount(menu) == 7)
     }
 }

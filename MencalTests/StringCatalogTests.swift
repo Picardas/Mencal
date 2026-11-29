@@ -15,7 +15,7 @@ struct StringCatalogTests {
     }
 
     /// Counts in English sentences, which need "1 earlier event" rather than "1 earlier events".
-    nonisolated private static let plurals = ["%lld earlier events", "%lld events", "%lld more events", "%lld more events in %@", "%lld more events in Calendar"]
+    nonisolated private static let plurals = ["%lld earlier events", "%lld events", "%lld more earlier events", "%lld more events", "%lld more events in %@", "%lld more events in Calendar"]
 
     /// US spellings and the en-GB spellings that replace them (development-language text is US
     /// English; System Settings uses the British forms when English (UK) is the language).

@@ -447,4 +447,74 @@ import Testing
             String(localized: "Quit Mencal"),
         ])
     }
+
+    @Test func expandingEarlierOnAShortScreenKeepsTheFooterVisible() throws {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let calendarItem = NSMenuItem()
+        calendarItem.view = NSView(frame: NSRect(x: 0, y: 0, width: 294, height: 240))
+        let eventsEndSeparator = NSMenuItem.separator()
+        let target = Target()
+        StatusItemController.addFixedItems(
+            to: menu,
+            calendarItem: calendarItem,
+            eventsEndSeparator: eventsEndSeparator,
+            openItem: NSMenuItem(),
+            target: target
+        )
+
+        let calendar = gregorian("Europe/London")
+        let today = date(calendar, 2026, 11, 20)
+        var dayEvents = DayEvents()
+        for slot in 0..<30 {
+            let start = date(calendar, 2026, 11, 20, 6, 0).addingTimeInterval(TimeInterval(slot * 15 * 60))
+            dayEvents.append(event(start, start.addingTimeInterval(15 * 60), title: "Past \(slot)"), cap: EventLayout.maxEventsPerDay)
+        }
+        dayEvents.append(
+            event(date(calendar, 2026, 11, 20, 15), date(calendar, 2026, 11, 20, 16), title: "Later"),
+            cap: EventLayout.maxEventsPerDay
+        )
+        let selection = DaySelection(
+            day: today, today: today, now: date(calendar, 2026, 11, 20, 14), calendar: calendar,
+            events: dayEvents, width: 294
+        )
+        let session = MenuAgendaSession()
+        var availableHeight: CGFloat = 0
+        let fits = { menu.size.height <= availableHeight - 24 }
+        let dummySelector = NSSelectorFromString("description")
+        let parts = try #require(DayEventMenuItems.parts(
+            for: selection,
+            fitter: TextFitter(menuWidth: 294),
+            bars: BarImages(),
+            calendarApp: .appleCalendar,
+            target: target,
+            openEvent: dummySelector,
+            openCalendar: dummySelector,
+            onToggleEarlier: { disclosureItem, isExpanded, rows in
+                session.toggleDisclosure(after: disclosureItem, in: menu, isExpanded: isExpanded, fits: fits, rows: rows)
+            }
+        ))
+        StatusItemController.fitEventItems(parts: parts, in: menu, before: eventsEndSeparator, session: session, availableHeight: nil)
+        // Room for about four event rows below what the collapsed menu needs.
+        availableHeight = menu.size.height + 24 + 170
+
+        let disclosure = try #require(parts.earlierDisclosure.first?.view as? MenuDisclosureItemView)
+        _ = disclosure.accessibilityPerformPress()
+
+        #expect(menu.size.height <= availableHeight - 24)
+        #expect(menu.items.suffix(3).map(\.title) == [
+            String(localized: "Open Calendar"),
+            String(localized: "Settings…"),
+            String(localized: "Quit Mencal"),
+        ])
+        let disclosureIndex = menu.index(of: try #require(parts.earlierDisclosure.first))
+        let overflow = menu.items[disclosureIndex + 1]
+        #expect(overflow.submenu != nil)
+        let inline = menu.items.compactMap { $0.view as? EventMenuItemView }.filter(\.isPast)
+        #expect(!inline.isEmpty)
+        #expect(inline.count < 30)
+        #expect(inline.last?.event.title == "Past 29")
+        #expect(overflow.title == DayAgendaLogic.moreEarlierLabel(count: 30 - inline.count))
+    }
 }
+

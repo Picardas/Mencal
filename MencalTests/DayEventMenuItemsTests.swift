@@ -20,8 +20,8 @@ import Testing
         upcomingDays: [AgendaRange.UpcomingDayGroup] = [],
         onOpenEvent: ((CalendarEvent) -> Void)? = nil,
         onJoinMeeting: ((URL) -> Void)? = nil,
-        onToggleEarlier: ((NSMenuItem, Bool, @escaping () -> [NSMenuItem]) -> Void)? = nil,
-        onToggleUpcoming: ((NSMenuItem, Bool, @escaping () -> [NSMenuItem]) -> Void)? = nil
+        onToggleEarlier: ((NSMenuItem, Bool, @escaping () -> DayEventMenuItems.DisclosureRows) -> Void)? = nil,
+        onToggleUpcoming: ((NSMenuItem, Bool, @escaping () -> DayEventMenuItems.DisclosureRows) -> Void)? = nil
     ) -> [NSMenuItem] {
         let day = calendar.startOfDay(for: now)
         var dayEvents = DayEvents()
@@ -66,7 +66,7 @@ import Testing
             onToggleEarlier: { _, expanded, build in
                 toggledStates.append(expanded)
                 if expanded, revealedPast.isEmpty {
-                    revealedPast = build()
+                    revealedPast = build().allItems
                 }
             }
         )
@@ -92,6 +92,76 @@ import Testing
         #expect((revealedPast.first?.representedObject as? CalendarEvent)?.title == "Morning Sync")
         let pastView = try #require(revealedPast.first?.view as? EventMenuItemView)
         #expect(pastView.isPast)
+    }
+
+    @Test func expandingEarlierWithLittleRoomShowsTheMostRecentRowsBelowAMoreEarlierSubmenu() throws {
+        var earlierRows: DayEventMenuItems.DisclosureRows?
+        let menu = items(
+            (8..<14).map { meeting($0, title: "Past \($0)") } + [meeting(16, title: "Later")],
+            now: date(calendar, 2026, 11, 20, 15),
+            onToggleEarlier: { _, expanded, build in
+                if expanded { earlierRows = build() }
+            }
+        )
+        let disclosure = try #require(menu[1].view as? MenuDisclosureItemView)
+        _ = disclosure.accessibilityPerformPress()
+        let rows = try #require(earlierRows)
+        #expect(rows.count == 6)
+
+        let fitted = rows.items(2)
+        #expect(fitted.count == 3)
+        let overflow = try #require(fitted.first?.submenu)
+        #expect(fitted[0].title == DayAgendaLogic.moreEarlierLabel(count: 4))
+        #expect(fitted.dropFirst().map { ($0.representedObject as? CalendarEvent)?.title } == ["Past 12", "Past 13"])
+        #expect(fitted.dropFirst().allSatisfy { ($0.view as? EventMenuItemView)?.isPast == true })
+
+        overflow.delegate?.menuNeedsUpdate?(overflow)
+        #expect(overflow.items.map(\.title) == ["Past 8", "Past 9", "Past 10", "Past 11"])
+
+        let all = rows.allItems
+        #expect(all.count == 6)
+        #expect(!all.contains { $0.hasSubmenu })
+        #expect((all.first?.representedObject as? CalendarEvent)?.title == "Past 8")
+        #expect(rows.items(0).count == 1)
+        #expect(rows.items(0).first?.title == DayAgendaLogic.moreEarlierLabel(count: 6))
+    }
+
+    @Test func upcomingRowsForALimitDropTrailingGroupsWithoutOrphanHeaders() throws {
+        let saturday = date(calendar, 2026, 11, 21)
+        let sunday = date(calendar, 2026, 11, 22)
+        let groups = [
+            AgendaRange.UpcomingDayGroup(day: saturday, title: "Tomorrow", events: [
+                event(date(calendar, 2026, 11, 21, 9), date(calendar, 2026, 11, 21, 10), title: "Sat 1"),
+                event(date(calendar, 2026, 11, 21, 11), date(calendar, 2026, 11, 21, 12), title: "Sat 2"),
+            ]),
+            AgendaRange.UpcomingDayGroup(day: sunday, title: "Sunday", events: [
+                event(date(calendar, 2026, 11, 22, 9), date(calendar, 2026, 11, 22, 10), title: "Sun 1"),
+                event(date(calendar, 2026, 11, 22, 11), date(calendar, 2026, 11, 22, 12), title: "Sun 2"),
+            ]),
+        ]
+        var upcomingRows: DayEventMenuItems.DisclosureRows?
+        let menu = items(
+            [],
+            now: date(calendar, 2026, 11, 20, 12),
+            isUpcomingExpanded: false,
+            upcomingDays: groups,
+            onToggleUpcoming: { _, expanded, build in
+                if expanded { upcomingRows = build() }
+            }
+        )
+        let disclosure = try #require(menu.last?.view as? MenuDisclosureItemView)
+        _ = disclosure.accessibilityPerformPress()
+        let rows = try #require(upcomingRows)
+        #expect(rows.count == 4)
+        #expect(rows.allItems.count == 6)
+
+        let three = rows.items(3)
+        #expect(three.map { $0.view is MenuSubheaderView } == [true, false, false, true, false])
+        #expect(three.compactMap { ($0.representedObject as? CalendarEvent)?.title } == ["Sat 1", "Sat 2", "Sun 1"])
+        let two = rows.items(2)
+        #expect(two.count == 3)
+        #expect(!(two.last?.view is MenuSubheaderView))
+        #expect(rows.items(0).isEmpty)
     }
 
     @Test func anEventEndingNowIsEarlier() {
@@ -197,7 +267,7 @@ import Testing
             openCalendar: #selector(Target.open(_:)),
             onToggleUpcoming: { _, expanded, build in
                 toggledStates.append(expanded)
-                if expanded { revealedUpcoming = build() }
+                if expanded { revealedUpcoming = build().allItems }
             }
         ))
         let collapsedItems = collapsedParts.items(limit: 8)
@@ -379,7 +449,7 @@ import Testing
             [event, meeting(9)],
             now: date(calendar, 2026, 11, 20, 12),
             onToggleEarlier: { _, expanded, build in
-                if expanded { builtEarlier = build() }
+                if expanded { builtEarlier = build().allItems }
             }
         )
         let disclosure = try #require(menu[1].view as? MenuDisclosureItemView)
@@ -695,10 +765,10 @@ import Testing
                 openEvent: #selector(Target.open(_:)),
                 openCalendar: #selector(Target.open(_:)),
                 onToggleEarlier: { _, expanded, build in
-                    if expanded { earlierRevealed = build() }
+                    if expanded { earlierRevealed = build().allItems }
                 },
                 onToggleUpcoming: { _, expanded, build in
-                    if expanded { upcomingRevealed = build() }
+                    if expanded { upcomingRevealed = build().allItems }
                 }
             )!
             return (built, targetRef)
