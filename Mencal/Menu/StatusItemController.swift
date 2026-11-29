@@ -46,8 +46,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private var defaultsTask: Task<Void, Never>?
     private var storeTask: Task<Void, Never>?
     private var nextEventLoadTask: Task<Void, Never>?
-    private var pendingLoadKey: NextEventLoadKey?
-    private var lastAttemptedLoadKey: NextEventLoadKey?
+    private var nextEventLoad = NextEventLoadState()
     private var renderedIconDay: Int?
     private var showingFallbackIcon = false
 
@@ -113,7 +112,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
         storeTask = Task { [weak self, store] in
             for await _ in Observations({ (store.access, store.revision, store.isScreenLocked) }) {
-                self?.lastAttemptedLoadKey = nil
+                self?.nextEventLoad.reset()
                 self?.updateLabel()
             }
         }
@@ -794,11 +793,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     // MARK: - Menu bar text & minute ticks
 
-    private struct NextEventLoadKey: Equatable {
-        let interval: DateInterval
-        let revision: Int
-    }
-
     static func todayInterval(for date: Date, calendar: Calendar = .autoupdatingCurrent) -> DateInterval {
         let start = calendar.startOfDay(for: date)
         let end = EventLayout.nextDay(after: start, calendar: calendar)
@@ -924,7 +918,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             let interval = Self.todayInterval(for: now, calendar: calendar)
             if let cached = store.cachedEvents(in: interval) {
                 cancelNextEventLoad()
-                lastAttemptedLoadKey = nil
+                nextEventLoad.reset()
                 nextEvent = NextEventSummary.summarize(events: cached, now: now, calendar: calendar)
             } else {
                 scheduleNextEventLoad(interval: interval)
@@ -960,20 +954,18 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func cancelNextEventLoad() {
         nextEventLoadTask?.cancel()
         nextEventLoadTask = nil
-        pendingLoadKey = nil
+        nextEventLoad.cancel()
     }
 
     private func scheduleNextEventLoad(interval: DateInterval) {
         guard !store.isScreenLocked else { return }
-        let key = NextEventLoadKey(interval: interval, revision: store.revision)
-        guard pendingLoadKey != key, lastAttemptedLoadKey != key else { return }
+        let key = NextEventLoadState.Key(interval: interval, revision: store.revision)
+        guard nextEventLoad.begin(key) else { return }
         nextEventLoadTask?.cancel()
-        pendingLoadKey = key
-        lastAttemptedLoadKey = key
         nextEventLoadTask = Task { [weak self, store] in
             _ = await store.loadEvents(in: interval)
             guard !Task.isCancelled, let self else { return }
-            self.pendingLoadKey = nil
+            self.nextEventLoad.finish(key)
             self.nextEventLoadTask = nil
             if !self.store.isScreenLocked {
                 self.updateLabel()
