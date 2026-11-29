@@ -107,6 +107,8 @@ import Testing
         return kept!
     }
 
+    /// Hosts `rootView` in a borderless window that's never ordered in, so nothing appears on
+    /// screen; it still lays out and renders with `cacheDisplay`.
     private func hostInOffScreenWindow<Content: View>(
         _ rootView: Content
     ) throws -> (window: NSWindow, view: NSHostingView<Content>) {
@@ -120,7 +122,6 @@ import Testing
         )
         window.isReleasedWhenClosed = false
         window.contentView = hostingView
-        window.orderBack(nil)
         hostingView.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         return (window, hostingView)

@@ -148,7 +148,6 @@ import Testing
                     .foregroundStyle(style)
                     .frame(width: MonthGrid.dayCircle, height: MonthGrid.dayCircle)
             )
-            window.orderBack(nil)
             defer { window.close() }
             let view = try #require(window.contentView)
             view.layoutSubtreeIfNeeded()
@@ -163,6 +162,8 @@ import Testing
             let current = try render(CalendarCellMark<Circle>.foreground(isCurrent: true, isOutside: true, isDimmedWeekend: true), appearance: appearance)
             let expectedCurrent = try render(AnyShapeStyle(Color(nsColor: .alternateSelectedControlTextColor)), appearance: appearance)
             #expect(current == expectedCurrent)
+            // The window is never ordered in: the renders must still differ, or the matches prove nothing.
+            #expect(try render(AnyShapeStyle(.primary), appearance: appearance) != render(AnyShapeStyle(.tertiary), appearance: appearance))
 
             let outside = try render(CalendarCellMark<Circle>.foreground(isCurrent: false, isOutside: true, isDimmedWeekend: true), appearance: appearance)
             let expectedOutside = try render(AnyShapeStyle(.tertiary), appearance: appearance)

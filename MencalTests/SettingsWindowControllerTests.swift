@@ -221,8 +221,6 @@ import Testing
 
         try withTestDefaults { defaults in
             let window = try makeRealWindow(defaults: defaults)
-            window.setFrameOrigin(NSPoint(x: -4000, y: -4000))
-            window.orderBack(nil)
             defer { window.close() }
 
             #expect(window.frameAutosaveName.isEmpty)
