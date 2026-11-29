@@ -395,7 +395,27 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     /// Inserts the selected day's agenda items before `separator` and trims upcoming lookahead
     /// rows, then the collapsed upcoming disclosure, then selected-day rows to fit `availableHeight`.
+    /// A remembered expanded earlier section then gets the room that's left.
     static func fitEventItems(
+        parts: DayEventMenuItems.Parts,
+        in menu: NSMenu,
+        before separator: NSMenuItem,
+        session: MenuAgendaSession,
+        availableHeight: CGFloat?
+    ) {
+        fitSections(parts: parts, in: menu, before: separator, session: session, availableHeight: availableHeight)
+        guard parts.isEarlierExpanded,
+              let disclosure = parts.earlierDisclosure.first,
+              let earlierRows = parts.earlierRows,
+              menu.index(of: disclosure) >= 0
+        else { return }
+        let fits: (() -> Bool)? = availableHeight.map { height in
+            { menu.size.height <= height - screenMargin }
+        }
+        session.toggleDisclosure(after: disclosure, in: menu, isExpanded: true, fits: fits, rows: earlierRows)
+    }
+
+    private static func fitSections(
         parts: DayEventMenuItems.Parts,
         in menu: NSMenu,
         before separator: NSMenuItem,
@@ -472,9 +492,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         barImages = bars
         let app = openingApp ?? .current(defaults: defaults)
         let upcomingExpanded = MenuAgendaSession.isUpcomingExpanded(defaults: defaults)
+        let day = selection.day
         return DayEventMenuItems.parts(
             for: selection,
             isUpcomingExpanded: upcomingExpanded,
+            isEarlierExpanded: agendaSession.isEarlierExpanded(for: day),
             fitter: fitter,
             bars: bars,
             calendarApp: app,
@@ -489,6 +511,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             },
             onToggleEarlier: { [weak self] disclosureItem, isExpanded, rows in
                 guard let self else { return }
+                self.agendaSession.setEarlierExpanded(isExpanded, for: day)
                 self.agendaSession.toggleDisclosure(
                     after: disclosureItem,
                     in: self.menu,

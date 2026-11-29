@@ -366,4 +366,29 @@ import Testing
         #expect(session.expandedDisclosureItems[ObjectIdentifier(upcoming)]?.map(\.title) == ["Next 2", "Next 3"])
         #expect(visibleCount(menu) == 7)
     }
+
+    @Test func earlierExpansionIsRememberedForItsDayUntilTheMenuCloses() {
+        let (menu, separator, _) = makeMenu()
+        let session = MenuAgendaSession()
+        let calendar = gregorian("Europe/London")
+        let today = date(calendar, 2026, 11, 20)
+        let tomorrow = date(calendar, 2026, 11, 21)
+        #expect(!session.isEarlierExpanded(for: today))
+
+        session.setEarlierExpanded(true, for: today)
+        #expect(session.isEarlierExpanded(for: today))
+        #expect(!session.isEarlierExpanded(for: tomorrow))
+
+        // Rebuilding the agenda keeps it.
+        session.replace(with: [NSMenuItem(title: "Today", action: nil, keyEquivalent: "")], in: menu, before: separator)
+        #expect(session.isEarlierExpanded(for: today))
+
+        session.setEarlierExpanded(false, for: today)
+        #expect(!session.isEarlierExpanded(for: today))
+
+        session.setEarlierExpanded(true, for: today)
+        session.clear(in: menu, before: separator)
+        #expect(!session.isEarlierExpanded(for: today))
+        #expect(session.earlierExpandedDay == nil)
+    }
 }

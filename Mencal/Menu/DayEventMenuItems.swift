@@ -50,6 +50,7 @@ enum DayEventMenuItems {
         for selection: DaySelection,
         limit: Int = maxShownEvents,
         isUpcomingExpanded: Bool = true,
+        isEarlierExpanded: Bool = false,
         namesCalendar: Bool = NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor,
         fitter: TextFitter,
         bars: BarImages,
@@ -66,6 +67,7 @@ enum DayEventMenuItems {
             for: selection,
             maxLimit: limit,
             isUpcomingExpanded: isUpcomingExpanded,
+            isEarlierExpanded: isEarlierExpanded,
             namesCalendar: namesCalendar,
             fitter: fitter,
             bars: bars,
@@ -92,6 +94,11 @@ enum DayEventMenuItems {
         let trailing: (_ limit: Int) -> [NSMenuItem]
         /// Subordinate inline disclosure toggle item for today's finished events (`[]` if none).
         let earlierDisclosure: [NSMenuItem]
+        /// Whether `earlierDisclosure` starts expanded; its rows aren't in `items(...)` but are
+        /// inserted by expanding it once the rest of the menu is fitted.
+        let isEarlierExpanded: Bool
+        /// Builds the rows under `earlierDisclosure` (nil when there are no finished events).
+        let earlierRows: (() -> DisclosureRows)?
         /// Divider before lookahead upcoming-week section (`nil` when there are no upcoming events).
         let upcomingSeparator: NSMenuItem?
         /// Wi-Fi-style muted `"Upcoming · 5 this week"` disclosure item.
@@ -141,6 +148,7 @@ enum DayEventMenuItems {
         for selection: DaySelection,
         maxLimit: Int = maxShownEvents,
         isUpcomingExpanded: Bool = true,
+        isEarlierExpanded: Bool = false,
         namesCalendar: Bool = NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor,
         fitter: TextFitter,
         bars: BarImages,
@@ -314,12 +322,14 @@ enum DayEventMenuItems {
         }
 
         var earlierDisclosure: [NSMenuItem] = []
+        var makeEarlierRows: (() -> DisclosureRows)?
         if !state.past.isEmpty {
             let pastEvents = state.past
             let disclosureTitle = DayAgendaLogic.earlierLabel(count: pastEvents.count)
             let disclosureItem = NSMenuItem(title: disclosureTitle, action: nil, keyEquivalent: "")
             disclosureItem.view = MenuDisclosureItemView(
                 title: disclosureTitle,
+                initiallyExpanded: isEarlierExpanded,
                 style: .subordinate,
                 width: selection.width
             ) { [weak disclosureItem, weak target] isExpanded in
@@ -329,6 +339,7 @@ enum DayEventMenuItems {
                 }
             }
             earlierDisclosure.append(disclosureItem)
+            makeEarlierRows = { [weak target] in earlierRows(pastEvents, target: target) }
         }
 
         let upcomingTotalCount = selection.upcomingDays.reduce(0) { $0 + $1.events.count }
@@ -375,6 +386,8 @@ enum DayEventMenuItems {
                 return state.beyondCap > 0 ? [calendarLinkItem(target: target)] : []
             },
             earlierDisclosure: earlierDisclosure,
+            isEarlierExpanded: isEarlierExpanded && !earlierDisclosure.isEmpty,
+            earlierRows: makeEarlierRows,
             upcomingSeparator: upcomingSeparator,
             upcomingDisclosure: upcomingDisclosure,
             isUpcomingExpanded: isUpcomingExpanded,

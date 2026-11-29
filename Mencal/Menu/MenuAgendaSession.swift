@@ -12,6 +12,19 @@ final class MenuAgendaSession {
     private(set) var expandedDisclosureItems: [ObjectIdentifier: [NSMenuItem]] = [:]
     /// Currently highlighted pill-row view, if any.
     private(set) var highlightedPillView: MenuPillHighlightView?
+    /// The day whose *earlier events* section is expanded in this opening, so rebuilding the
+    /// agenda (an event finishing, a sync) keeps it expanded. Cleared when the opening ends.
+    private(set) var earlierExpandedDay: Date?
+
+    /// Remembers whether `day`'s earlier section is expanded for the rest of this opening.
+    func setEarlierExpanded(_ isExpanded: Bool, for day: Date) {
+        earlierExpandedDay = isExpanded ? day : nil
+    }
+
+    /// Whether `day`'s earlier section was left expanded in this opening.
+    func isEarlierExpanded(for day: Date) -> Bool {
+        earlierExpandedDay == day
+    }
 
     /// Swaps the current `eventItems` in `menu` before `separator` with `items`, clearing any
     /// tracked disclosure expansions and hiding `separator` when `items` is empty.
@@ -132,8 +145,10 @@ final class MenuAgendaSession {
         updateHighlight(to: nil)
     }
 
-    /// Removes all agenda items before `separator`, clears disclosure tracking, and clears highlight.
+    /// Removes all agenda items before `separator`, clears disclosure tracking and the remembered
+    /// earlier expansion, and clears highlight.
     func clear(in menu: NSMenu, before separator: NSMenuItem) {
+        earlierExpandedDay = nil
         clearHighlight()
         replace(with: [], in: menu, before: separator)
     }

@@ -385,7 +385,8 @@ import Testing
         _ events: [CalendarEvent],
         now: Date,
         cap: Int = EventLayout.maxEventsPerDay,
-        namesCalendar: Bool = false
+        namesCalendar: Bool = false,
+        isEarlierExpanded: Bool = false
     ) -> DayEventMenuItems.Parts? {
         let day = calendar.startOfDay(for: now)
         var dayEvents = DayEvents()
@@ -393,6 +394,7 @@ import Testing
         let selection = DaySelection(day: day, today: day, now: now, calendar: calendar, events: dayEvents, width: 296)
         return DayEventMenuItems.parts(
             for: selection,
+            isEarlierExpanded: isEarlierExpanded,
             namesCalendar: namesCalendar,
             fitter: TextFitter(menuWidth: 296),
             bars: BarImages(),
@@ -401,6 +403,31 @@ import Testing
             openEvent: #selector(Target.open(_:)),
             openCalendar: #selector(Target.open(_:))
         )
+    }
+
+    @Test func aRememberedEarlierSectionRebuildsExpanded() throws {
+        let events = [meeting(8, title: "Past 8"), meeting(9, title: "Past 9"), meeting(14, title: "Later")]
+        let now = date(calendar, 2026, 11, 20, 12)
+        let expanded = try #require(parts(events, now: now, isEarlierExpanded: true))
+        let view = try #require(expanded.earlierDisclosure.first?.view as? MenuDisclosureItemView)
+        #expect(view.isExpanded)
+        #expect(view.accessibilityValue() as? String == String(localized: "Expanded"))
+        #expect(expanded.isEarlierExpanded)
+        let rows = try #require(expanded.earlierRows?())
+        #expect(rows.count == 2)
+        #expect(rows.allItems.compactMap { ($0.representedObject as? CalendarEvent)?.title } == ["Past 8", "Past 9"])
+        // The rows come from expanding the section once the rest of the menu is fitted.
+        #expect(!expanded.items(limit: 8).contains { ($0.view as? EventMenuItemView)?.isPast == true })
+
+        let collapsed = try #require(parts(events, now: now))
+        #expect(!collapsed.isEarlierExpanded)
+        let collapsedView = try #require(collapsed.earlierDisclosure.first?.view as? MenuDisclosureItemView)
+        #expect(!collapsedView.isExpanded)
+
+        // With nothing finished there is no section to remember.
+        let nothingFinished = try #require(parts([meeting(14)], now: now, isEarlierExpanded: true))
+        #expect(!nothingFinished.isEarlierExpanded)
+        #expect(nothingFinished.earlierRows == nil)
     }
 
     private func shape(_ items: [NSMenuItem]) -> [String] {
