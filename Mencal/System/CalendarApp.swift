@@ -134,11 +134,11 @@ nonisolated struct CalendarApp: Identifiable, Equatable, Sendable {
     }
 
     /// Shows one occurrence in Apple's Calendar, using its `ical://ekevent/`
-    /// URL (undocumented but long-standing); the UTC start date picks the
-    /// right occurrence of a repeating event. The URL goes to Calendar
-    /// explicitly, never to another app that might claim `ical://`. Other
-    /// calendar apps have no standard way to show an event, so they're just
-    /// opened, and no event details are sent to them.
+    /// URL (undocumented but long-standing); the date in it picks the right
+    /// occurrence of a repeating event (see `eventLink(for:timeZone:)`). The
+    /// URL goes to Calendar explicitly, never to another app that might claim
+    /// `ical://`. Other calendar apps have no standard way to show an event,
+    /// so they're just opened, and no event details are sent to them.
     func show(_ event: CalendarEvent) {
         openAppleCalendarURL(Self.eventLink(for: event))
     }
@@ -159,11 +159,25 @@ nonisolated struct CalendarApp: Identifiable, Equatable, Sendable {
         }
     }
 
-    /// Internal for tests.
-    static func eventLink(for event: CalendarEvent) -> URL? {
-        let occurrence = event.start.formatted(
-            Date.ISO8601FormatStyle(dateSeparator: .omitted, timeSeparator: .omitted, timeZone: .gmt)
-        )
+    /// `ical://ekevent/<occurrence>/<identifier>?method=show&options=more`. A timed event's
+    /// occurrence is its start in UTC (`20270714T233000Z`). An all-day event's is its own date at
+    /// midnight, written with a `Z` all the same (`20261202T000000Z`): Calendar reads only the date
+    /// of that, so its UTC start, which is the day before anywhere east of UTC, would open the day
+    /// before, or no occurrence at all of a repeating event. The date is the one the event's start
+    /// falls on in `timeZone`, the system's, where EventKit puts all-day events and Mencal shows
+    /// them; tests pass their own. Internal for tests.
+    static func eventLink(for event: CalendarEvent, timeZone: TimeZone = .autoupdatingCurrent) -> URL? {
+        let occurrence: String
+        if event.isAllDay {
+            let day = event.start.formatted(
+                Date.ISO8601FormatStyle(dateSeparator: .omitted, timeZone: timeZone).year().month().day()
+            )
+            occurrence = "\(day)T000000Z"
+        } else {
+            occurrence = event.start.formatted(
+                Date.ISO8601FormatStyle(dateSeparator: .omitted, timeSeparator: .omitted, timeZone: .gmt)
+            )
+        }
         guard let identifier = event.calendarItemIdentifier.addingPercentEncoding(withAllowedCharacters: identifierCharacters)
         else { return nil }
         return URL(string: "ical://ekevent/\(occurrence)/\(identifier)?method=show&options=more")

@@ -83,6 +83,78 @@ import Testing
         #expect(link.absoluteString.hasPrefix("ical://ekevent/20270714T233000Z/id?"))
     }
 
+    /// The link for an all-day event on `day` (midnight to midnight) in `zone`.
+    private func allDayLink(_ zone: String, _ year: Int, _ month: Int, _ day: Int, days: Int = 1) throws -> String {
+        let calendar = gregorian(zone)
+        let start = date(calendar, year, month, day)
+        let end = try #require(calendar.date(byAdding: .day, value: days, to: start))
+        let shown = event(start, end, allDay: true, itemID: "id")
+        return try #require(CalendarApp.eventLink(for: shown, timeZone: calendar.timeZone)).absoluteString
+    }
+
+    @Test(arguments: [
+        "Asia/Tokyo", "Pacific/Auckland", "Pacific/Kiritimati", "Europe/Berlin",
+        "Europe/London", "America/New_York", "Pacific/Pago_Pago",
+    ])
+    func anAllDayEventLinksToItsOwnDateAtMidnightUTC(zone: String) throws {
+        // Calendar reads only the date: 2 Dec, whatever the 2 Dec's midnight is in UTC.
+        #expect(try allDayLink(zone, 2026, 12, 2) == "ical://ekevent/20261202T000000Z/id?method=show&options=more")
+    }
+
+    @Test func anAllDayEventEastOfUTCDoesntLinkToTheDayBefore() throws {
+        // Midnight on 2 Dec in Tokyo is 15:00 on 1 Dec in UTC, the day Calendar would open.
+        let tokyo = gregorian("Asia/Tokyo")
+        #expect(date(tokyo, 2026, 12, 2).formatted(.iso8601).hasPrefix("2026-12-01T15:00:00"))
+        #expect(try allDayLink("Asia/Tokyo", 2026, 12, 2).hasPrefix("ical://ekevent/20261202T000000Z/"))
+        // Thursday 10 Dec, an occurrence of a weekly all-day event: Calendar finds none on the 9th.
+        #expect(try allDayLink("Asia/Tokyo", 2026, 12, 10).hasPrefix("ical://ekevent/20261210T000000Z/"))
+        #expect(try allDayLink("Pacific/Auckland", 2026, 12, 10).hasPrefix("ical://ekevent/20261210T000000Z/"))
+    }
+
+    @Test func anAllDayEventInLondonInSummerIsEastOfUTCToo() throws {
+        // British Summer Time is UTC+1: 15 Jul starts at 23:00 on the 14th in UTC.
+        #expect(try allDayLink("Europe/London", 2027, 7, 15).hasPrefix("ical://ekevent/20270715T000000Z/"))
+    }
+
+    @Test func anAllDayEventKeepsItsDateAcrossAClockChange() throws {
+        // Auckland goes from UTC+12 to UTC+13 at 02:00 on 27 Sep 2026, London from UTC+1
+        // to UTC+0 at 02:00 on 25 Oct 2026, New York from UTC-5 to UTC-4 on 8 Mar 2026.
+        #expect(try allDayLink("Pacific/Auckland", 2026, 9, 27).hasPrefix("ical://ekevent/20260927T000000Z/"))
+        #expect(try allDayLink("Pacific/Auckland", 2026, 9, 28).hasPrefix("ical://ekevent/20260928T000000Z/"))
+        #expect(try allDayLink("Europe/London", 2026, 10, 25).hasPrefix("ical://ekevent/20261025T000000Z/"))
+        #expect(try allDayLink("Europe/London", 2026, 10, 26).hasPrefix("ical://ekevent/20261026T000000Z/"))
+        #expect(try allDayLink("America/New_York", 2026, 3, 8).hasPrefix("ical://ekevent/20260308T000000Z/"))
+        // Santiago skips midnight on 6 Sep 2026: the day, and the event, starts at 01:00.
+        #expect(try allDayLink("America/Santiago", 2026, 9, 6).hasPrefix("ical://ekevent/20260906T000000Z/"))
+    }
+
+    @Test func aMultiDayAllDayEventLinksToItsFirstDay() throws {
+        // 2 to 4 Dec, from whichever of its days it's opened.
+        #expect(try allDayLink("Asia/Tokyo", 2026, 12, 2, days: 3).hasPrefix("ical://ekevent/20261202T000000Z/"))
+        #expect(try allDayLink("America/New_York", 2026, 12, 2, days: 3).hasPrefix("ical://ekevent/20261202T000000Z/"))
+    }
+
+    @Test func anAllDayEventUsesTheSystemTimeZoneByDefault() throws {
+        let calendar = gregorian(TimeZone.current.identifier)
+        let start = date(calendar, 2026, 12, 2)
+        let shown = event(start, start.addingTimeInterval(86_400), allDay: true, itemID: "id")
+        #expect(CalendarApp.eventLink(for: shown) == CalendarApp.eventLink(for: shown, timeZone: .current))
+        #expect(try #require(CalendarApp.eventLink(for: shown)).absoluteString.hasPrefix("ical://ekevent/20261202T000000Z/"))
+    }
+
+    @Test func aTimedEventStillLinksToItsUTCStartInAnyTimeZone() throws {
+        // 08:00 on 2 Dec in Tokyo is 23:00 on 1 Dec in UTC; the time zone passed doesn't matter.
+        let tokyo = gregorian("Asia/Tokyo")
+        let start = date(tokyo, 2026, 12, 2, 8)
+        for end in [start.addingTimeInterval(3_600), date(tokyo, 2026, 12, 4, 18)] {
+            let shown = event(start, end, itemID: "id")
+            for zone in ["Asia/Tokyo", "America/New_York", "GMT"] {
+                let link = try #require(CalendarApp.eventLink(for: shown, timeZone: gregorian(zone).timeZone))
+                #expect(link.absoluteString == "ical://ekevent/20261201T230000Z/id?method=show&options=more")
+            }
+        }
+    }
+
     // MARK: - The day link
 
     @Test func theDayLinkUsesCalshowReferenceDateSeconds() throws {
