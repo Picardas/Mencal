@@ -47,16 +47,18 @@ import Testing
     }
 
     @Test func settingsNeverChangesTheActivationPolicy() {
-        let policy = NSApp.activationPolicy()
+        // Not NSApp, which stays nil outside the app until something creates the app object.
+        let app = NSApplication.shared
+        let policy = app.activationPolicy()
         withController { controller, _, window in
             controller.show()
             // Opening Mencal again while Settings is open, then closing it.
             controller.show()
-            #expect(NSApp.activationPolicy() == policy)
+            #expect(app.activationPolicy() == policy)
             window.close()
-            #expect(NSApp.activationPolicy() == policy)
+            #expect(app.activationPolicy() == policy)
         }
-        #expect(NSApp.activationPolicy() == policy)
+        #expect(app.activationPolicy() == policy)
     }
 
     @Test func showingSettingsAgainBringsTheSameWindowForward() {

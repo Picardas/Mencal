@@ -11,10 +11,12 @@ import Testing
     func openingMencalAgainShowsSettingsEvenWhenItsWindowIsVisible(hasVisibleWindows: Bool) {
         var shown = 0
         let delegate = AppDelegate { _ in shown += 1 }
-        #expect(delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: hasVisibleWindows))
+        // Not NSApp, which stays nil outside the app until something creates the app object.
+        let app = NSApplication.shared
+        #expect(delegate.applicationShouldHandleReopen(app, hasVisibleWindows: hasVisibleWindows))
         #expect(shown == 1)
         // And again, with Settings now open.
-        #expect(delegate.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true))
+        #expect(delegate.applicationShouldHandleReopen(app, hasVisibleWindows: true))
         #expect(shown == 2)
     }
 
