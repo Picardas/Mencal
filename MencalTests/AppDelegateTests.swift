@@ -94,7 +94,17 @@ import Testing
 
         try withTestDefaults { defaults in
             let store = CalendarStore(defaults: defaults, center: NotificationCenter()) { .denied }
-            let delegate = AppDelegate(store: store)
+            // A plain window that's never ordered in, and bringing it forward only counted.
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            var broughtForward = 0
+            let delegate = AppDelegate(
+                store: store,
+                buildSettingsWindow: { window },
+                bringSettingsForward: { _ in broughtForward += 1 }
+            )
 
             // When mainMenu is nil, showSettings installs MainMenu.make().
             NSApp.mainMenu = nil
@@ -116,6 +126,7 @@ import Testing
             delegate.showSettings(nil)
             let installedFromEmpty = try #require(NSApp.mainMenu)
             #expect(installedFromEmpty.items.count == 3)
+            #expect(broughtForward == 3)
         }
     }
 }

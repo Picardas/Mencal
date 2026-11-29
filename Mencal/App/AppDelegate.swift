@@ -11,17 +11,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let reopenSettings: (AppDelegate) -> Void
 
     private var statusController: StatusItemController?
-    private lazy var settingsController = SettingsWindowController(ticker: ticker, store: store, hotKey: hotKey)
+    private lazy var settingsController: SettingsWindowController = {
+        guard let bringSettingsForward else {
+            return SettingsWindowController(ticker: ticker, store: store, hotKey: hotKey, buildWindow: buildSettingsWindow)
+        }
+        return SettingsWindowController(
+            ticker: ticker,
+            store: store,
+            hotKey: hotKey,
+            buildWindow: buildSettingsWindow,
+            bringForward: bringSettingsForward
+        )
+    }()
+    /// Builds the Settings window; nil builds the real one.
+    private let buildSettingsWindow: (() -> NSWindow)?
+    /// Brings the Settings window forward; nil activates Mencal and orders it front.
+    private let bringSettingsForward: ((NSWindow) -> Void)?
     /// Releases kept events when macOS runs short of memory.
     private var memoryPressure: DispatchSourceMemoryPressure?
 
-    /// `store` and `showSettings` are parameters so tests can inject a store and observe reopening without opening a window.
+    /// `store`, `showSettings`, and the Settings window's builder and bring-forward step are
+    /// parameters so tests can inject a store, observe reopening, and show Settings without opening
+    /// a window.
     init(
         store: CalendarStore = CalendarStore(),
-        showSettings: @escaping (AppDelegate) -> Void = { $0.showSettings(nil) }
+        showSettings: @escaping (AppDelegate) -> Void = { $0.showSettings(nil) },
+        buildSettingsWindow: (() -> NSWindow)? = nil,
+        bringSettingsForward: ((NSWindow) -> Void)? = nil
     ) {
         self.store = store
         reopenSettings = showSettings
+        self.buildSettingsWindow = buildSettingsWindow
+        self.bringSettingsForward = bringSettingsForward
         super.init()
     }
 
