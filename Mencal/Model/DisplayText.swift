@@ -11,8 +11,9 @@ nonisolated enum DisplayText {
 
     /// Collapses `text` onto a single plain-text line capped at `limit` Unicode scalars:
     /// - Control/whitespace scalars collapse to a single ASCII space (no leading spaces).
-    /// - `.format` scalars are dropped except joiners (`U+200C`/`200D`, `U+2060`), direction marks
-    ///   (`U+200E`/`200F`, `U+061C`), and flag tags (`U+E0020–E007F` after `U+1F3F4` or `U+E0020–E007E`).
+    /// - `.format` scalars are dropped except a ZWNJ/ZWJ (`U+200C`/`200D`) directly after a shown
+    ///   character, a direction mark (`U+200E`/`200F`, `U+061C`) not right after another invisible one,
+    ///   and flag tags (`U+E0020–E007F` after `U+1F3F4` or `U+E0020–E007E`).
     /// - Truncates at `limit` scalars (scanning at most `maxScanFactor * limit`), dropping a partial
     ///   trailing grapheme cluster unless lone, and appending `"…"` when `marksCut` is true.
     static func line(_ text: String, limit: Int = maxEventTextLength, marksCut: Bool = true) -> String {
@@ -79,7 +80,11 @@ nonisolated enum DisplayText {
     /// Invisible formatting characters, except the ones real text needs.
     private static func isDropped(_ scalar: Unicode.Scalar, after previous: Unicode.Scalar?) -> Bool {
         switch scalar.value {
-        case 0x200C, 0x200D, 0x200E, 0x200F, 0x061C, 0x2060: false
+        // A joiner joins only what's right before it: never at the start, after a space, or after
+        // another invisible scalar (so runs collapse to one and can't pad text).
+        case 0x200C, 0x200D: previous.map { $0.properties.generalCategory == .format } ?? true
+        // A direction mark may lead a run of text, but once is enough.
+        case 0x200E, 0x200F, 0x061C: previous?.properties.generalCategory == .format
         // Tags spell out a subdivision flag after the black flag (U+1F3F4); anywhere else they
         // would only pad text invisibly.
         // The cancel tag (U+E007F) ends the flag, so nothing more joins it.
