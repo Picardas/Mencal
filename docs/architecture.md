@@ -40,8 +40,8 @@ All three hooks are enabled by default. Because Mencal is sandboxed, macOS 27 re
 
 ## Testing & Logging
 
-- **Headless unit tests (SwiftPM):** `Tools/test-unit.sh`
-- **App-hosted & live AppKit tests (`MencalTests`, Swift Testing):** `Tools/test-app.sh` (or open `Mencal.xcodeproj` and press `⌘U`; runs all `APP_ONLY` suites plus live `NSMenu` / `NSStatusItem` runtime integration tests)
+- **Headless unit tests (SwiftPM):** `Tools/test-unit.sh` builds all of `Mencal/` except the `@main` entry point (`App/MencalMain.swift`) as a library and runs every `MencalTests` suite (Swift Testing), the AppKit and SwiftUI ones included, without building the app. `Tools/harness/link.sh` can still list a suite in `APP_ONLY` if it ever needs the app; none does.
+- **App-hosted tests:** `Tools/test-app.sh` (or open `Mencal.xcodeproj` and press `⌘U`) runs the same suites inside the built Mencal.app, which also checks the built bundle, such as its Info.plist. No test opens a window on screen, creates a menu bar item, or activates the app: test windows are never ordered in, and Settings' bring-forward step is injected.
 - **Synthetic fixtures:** Import `.ics` test calendars from [Tools/fixtures/calendars/README.md](../Tools/fixtures/calendars/README.md).
 - **Unified logging:** `log stream --level info --predicate 'subsystem == "com.picardas.Mencal"'`
 
