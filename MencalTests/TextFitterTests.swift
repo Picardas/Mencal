@@ -98,4 +98,38 @@ import Testing
         #expect(!prefix.isEmpty)
         #expect(prefix.allSatisfy { $0 == "👨‍👩‍👧‍👦" })
     }
+
+    @Test func topLevelTitleTruncatesForKeyEquivalentColumnAndCachesIndependently() throws {
+        let menuWidth: CGFloat = 294
+        let topLevelAvailableWidth = menuWidth - 82
+        let submenuAvailableWidth = menuWidth - 64
+        let fitter = TextFitter(menuWidth: menuWidth)
+        let titleFont = NSFont.menuFont(ofSize: 0)
+
+        #expect(fitter.topLevelTitle("Open Calendar") == "Open Calendar")
+        #expect(fitter.topLevelTitle("Open Microsoft Outlook") == "Open Microsoft Outlook")
+
+        let outlookMore = "99 more events in Microsoft Outlook"
+        let fittedOutlookMore = fitter.topLevelTitle(outlookMore)
+        #expect(fittedOutlookMore != outlookMore)
+        #expect(fittedOutlookMore.hasSuffix("…"))
+        #expect(measure(fittedOutlookMore, font: titleFont) <= topLevelAvailableWidth)
+
+        // Pick a length that fits the submenu width (menuWidth - 64) but overflows topLevelWidth (menuWidth - 82).
+        var count = 1
+        while measure(String(repeating: "M", count: count), font: titleFont) <= topLevelAvailableWidth {
+            count += 1
+        }
+        let boundaryText = String(repeating: "M", count: count)
+        try #require(measure(boundaryText, font: titleFont) <= submenuAvailableWidth)
+
+        let topLevelFirst = fitter.topLevelTitle(boundaryText)
+        let submenuFirst = fitter.title(boundaryText)
+        #expect(topLevelFirst != boundaryText)
+        #expect(topLevelFirst.hasSuffix("…"))
+        #expect(measure(topLevelFirst, font: titleFont) <= topLevelAvailableWidth)
+        #expect(submenuFirst == boundaryText)
+        #expect(fitter.topLevelTitle(boundaryText) == topLevelFirst)
+        #expect(fitter.title(boundaryText) == boundaryText)
+    }
 }

@@ -176,7 +176,6 @@ enum DayEventMenuItems {
             isUpcoming: Bool,
             target: AnyObject?
         ) -> NSMenuItem {
-            let fittedTitle = fitter.title(event.title)
             let lines = DayAgendaLogic.subtitleLines(
                 for: event,
                 on: day,
@@ -187,12 +186,11 @@ enum DayEventMenuItems {
                 && selection.calendar.isDate(day, inSameDayAs: selection.now)
                 && event.isInProgress(at: selection.now)
 
-            let item = NSMenuItem(title: fittedTitle, action: openEvent, keyEquivalent: "")
+            // Custom-view items leave `title` and `subtitle` empty so AppKit does not measure
+            // hidden strings for the menu's shared column width; accessibility comes from `view`.
+            let item = NSMenuItem(title: "", action: openEvent, keyEquivalent: "")
             item.target = target
             item.representedObject = event
-            item.subtitle = lines.joined(separator: "\n")
-            // Let Auto Layout NSTextField truncate to the actual row width instead of TextFitter's
-            // narrower submenu estimate.
             item.view = EventMenuItemView(
                 event: event,
                 displayTitle: event.title,
@@ -212,17 +210,15 @@ enum DayEventMenuItems {
             group: AgendaRange.UpcomingDayGroup,
             target: AnyObject?
         ) -> NSMenuItem {
-            let fittedTitle = fitter.title(event.title)
             let timeText = DayAgendaLogic.compactStartTimeText(
                 for: event,
                 on: group.day,
                 calendar: selection.calendar
             )
             let locationText = DayAgendaLogic.compactLocationText(for: event)
-            let item = NSMenuItem(title: fittedTitle, action: openEvent, keyEquivalent: "")
+            let item = NSMenuItem(title: "", action: openEvent, keyEquivalent: "")
             item.target = target
             item.representedObject = event
-            item.subtitle = timeText
             item.view = CompactUpcomingEventView(
                 event: event,
                 dayLabel: group.title,
@@ -242,7 +238,7 @@ enum DayEventMenuItems {
                     today: selection.today,
                     calendar: selection.calendar
                 )
-                let subheaderItem = NSMenuItem(title: compactTitle, action: nil, keyEquivalent: "")
+                let subheaderItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
                 subheaderItem.isEnabled = false
                 subheaderItem.view = MenuSubheaderView(
                     title: compactTitle,
@@ -273,8 +269,10 @@ enum DayEventMenuItems {
             return item
         }
 
-        func calendarLinkItem(target: AnyObject?) -> NSMenuItem {
-            let item = NSMenuItem(title: calendarApp.moreEventsTitle(state.beyondCap), action: openCalendar, keyEquivalent: "")
+        func calendarLinkItem(target: AnyObject?, topLevel: Bool) -> NSMenuItem {
+            let raw = calendarApp.moreEventsTitle(state.beyondCap)
+            let title = topLevel ? fitter.topLevelTitle(raw) : fitter.title(raw)
+            let item = NSMenuItem(title: title, action: openCalendar, keyEquivalent: "")
             item.target = target
             return item
         }
@@ -300,7 +298,7 @@ enum DayEventMenuItems {
             today: selection.today,
             calendar: selection.calendar
         )
-        let header = NSMenuItem(title: headerParts.full, action: nil, keyEquivalent: "")
+        let header = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         header.isEnabled = false
         header.view = MenuDayHeaderView(
             full: headerParts.full,
@@ -326,7 +324,7 @@ enum DayEventMenuItems {
         if !state.past.isEmpty {
             let pastEvents = state.past
             let disclosureTitle = DayAgendaLogic.earlierLabel(count: pastEvents.count)
-            let disclosureItem = NSMenuItem(title: disclosureTitle, action: nil, keyEquivalent: "")
+            let disclosureItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
             disclosureItem.view = MenuDisclosureItemView(
                 title: disclosureTitle,
                 initiallyExpanded: isEarlierExpanded,
@@ -349,7 +347,7 @@ enum DayEventMenuItems {
         if upcomingTotalCount > 0 {
             let upcomingTitle = String(localized: "Upcoming")
             let detail = DayAgendaLogic.upcomingDetail(count: upcomingTotalCount)
-            let item = NSMenuItem(title: upcomingTitle, action: nil, keyEquivalent: "")
+            let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
             item.view = MenuDisclosureItemView(
                 title: upcomingTitle,
                 detailWhenCollapsed: detail,
@@ -379,11 +377,11 @@ enum DayEventMenuItems {
                     let title = DayAgendaLogic.moreLabel(count: overflow.count + state.beyondCap)
                     return [LazySubmenu.item(title: title) { [weak target] in
                         var more = overflow.map { submenuEventItem($0, on: selection.day, target: target) }
-                        if state.beyondCap > 0 { more += [.separator(), calendarLinkItem(target: target)] }
+                        if state.beyondCap > 0 { more += [.separator(), calendarLinkItem(target: target, topLevel: false)] }
                         return more
                     }]
                 }
-                return state.beyondCap > 0 ? [calendarLinkItem(target: target)] : []
+                return state.beyondCap > 0 ? [calendarLinkItem(target: target, topLevel: true)] : []
             },
             earlierDisclosure: earlierDisclosure,
             isEarlierExpanded: isEarlierExpanded && !earlierDisclosure.isEmpty,

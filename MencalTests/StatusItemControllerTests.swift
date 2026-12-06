@@ -10,6 +10,18 @@ import Testing
 @Suite(.serialized) struct StatusItemControllerTests {
     private final class Target: NSObject {}
 
+    private func expectFooter(in menu: NSMenu, sourceLocation: SourceLocation = #_sourceLocation) {
+        let footer = Array(menu.items.suffix(4))
+        #expect(footer.count == 4, sourceLocation: sourceLocation)
+        #expect(footer[0].title == String(localized: "Settings…"), sourceLocation: sourceLocation)
+        #expect(footer[0].keyEquivalent == ",", sourceLocation: sourceLocation)
+        #expect(footer[1].title == String(localized: "Open Calendar"), sourceLocation: sourceLocation)
+        #expect(footer[1].keyEquivalent == "", sourceLocation: sourceLocation)
+        #expect(footer[2].isSeparatorItem, sourceLocation: sourceLocation)
+        #expect(footer[3].title == String(localized: "Quit"), sourceLocation: sourceLocation)
+        #expect(footer[3].keyEquivalent == "q", sourceLocation: sourceLocation)
+    }
+
     @Test func accessibilityLabelIncludesAppNameAndCompleteDate() {
         let date = Date(timeIntervalSince1970: 1_795_176_000)
         let formatted = date.formatted(date: .complete, time: .omitted)
@@ -142,15 +154,97 @@ import Testing
             target: target
         )
 
-        #expect(menu.items.count == 6)
+        #expect(menu.items.count == 7)
         #expect(menu.items[0] === calendarItem)
         #expect(menu.items[1].isSeparatorItem)
         #expect(menu.items[2] === eventsEndSeparator)
-        #expect(menu.items[3] === openItem)
+        #expect(menu.items[3].title == String(localized: "Settings…"))
+        #expect(menu.items[3].action == #selector(AppDelegate.showSettings(_:)))
+        #expect(menu.items[3].target == nil)
+        #expect(menu.items[3].keyEquivalent == ",")
+        #expect(menu.items[3].keyEquivalentModifierMask == .command)
+        #expect(menu.items[4] === openItem)
         #expect(openItem.title == String(localized: "Open Calendar"))
         #expect(openItem.target === target)
-        #expect(menu.items[4].title == String(localized: "Settings…"))
-        #expect(menu.items[5].title == String(localized: "Quit Mencal"))
+        #expect(openItem.keyEquivalent == "")
+        #expect(menu.items[5].isSeparatorItem)
+        #expect(menu.items[6].title == String(localized: "Quit"))
+        #expect(menu.items[6].action == #selector(NSApplication.terminate(_:)))
+        #expect(menu.items[6].target == nil)
+        #expect(menu.items[6].keyEquivalent == "q")
+        #expect(menu.items[6].keyEquivalentModifierMask == .command)
+    }
+
+    @Test func matchingKeyEquivalentItemMatchesCommandCommaAndCommandQOnly() throws {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        StatusItemController.addFixedItems(
+            to: menu,
+            calendarItem: NSMenuItem(),
+            eventsEndSeparator: NSMenuItem.separator(),
+            openItem: NSMenuItem(),
+            target: Target()
+        )
+        let settingsItem = menu.items[3]
+        let quitItem = menu.items[6]
+
+        func keyEvent(
+            _ characters: String,
+            modifiers: NSEvent.ModifierFlags,
+            keyCode: UInt16
+        ) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+        }
+
+        #expect(StatusItemController.matchingKeyEquivalentItem(
+            in: menu,
+            for: try keyEvent(",", modifiers: .command, keyCode: 43)
+        ) === settingsItem)
+        #expect(StatusItemController.matchingKeyEquivalentItem(
+            in: menu,
+            for: try keyEvent("q", modifiers: .command, keyCode: 12)
+        ) === quitItem)
+        #expect(StatusItemController.matchingKeyEquivalentItem(
+            in: menu,
+            for: try keyEvent("Q", modifiers: [.command, .capsLock], keyCode: 12)
+        ) === quitItem)
+
+        for (characters, modifiers, keyCode) in [
+            (",", [.command, .shift] as NSEvent.ModifierFlags, UInt16(43)),
+            ("q", [.command, .shift], 12),
+            ("q", [.command, .option], 12),
+            (",", [], 43),
+            ("q", [], 12),
+        ] {
+            #expect(StatusItemController.matchingKeyEquivalentItem(
+                in: menu,
+                for: try keyEvent(characters, modifiers: modifiers, keyCode: keyCode)
+            ) == nil)
+        }
+
+        settingsItem.isEnabled = false
+        #expect(StatusItemController.matchingKeyEquivalentItem(
+            in: menu,
+            for: try keyEvent(",", modifiers: .command, keyCode: 43)
+        ) == nil)
+
+        settingsItem.isEnabled = true
+        settingsItem.isHidden = true
+        #expect(StatusItemController.matchingKeyEquivalentItem(
+            in: menu,
+            for: try keyEvent(",", modifiers: .command, keyCode: 43)
+        ) == nil)
     }
 
     @Test func replaceSwapsDynamicItemsBeforeSeparatorAndHidesSeparatorWhenEmpty() {
@@ -388,17 +482,13 @@ import Testing
             availableHeight: expandedTightAvailable
         )
         #expect(menu.size.height <= expandedTightAvailable - 24)
-        #expect(menu.items.contains { $0.title == "Today One" })
-        #expect(menu.items.contains { $0.title == "Today Two" })
-        #expect(menu.items.contains { $0.title == "Today Three" })
-        #expect(menu.items.contains { $0.title == "Future One" })
-        #expect(!menu.items.contains { $0.title == "Future Two" })
-        #expect(!menu.items.contains { $0.title == "Future Four" })
-        #expect(menu.items.suffix(3).map(\.title) == [
-            String(localized: "Open Calendar"),
-            String(localized: "Settings…"),
-            String(localized: "Quit Mencal"),
-        ])
+        #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today One" })
+        #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today Two" })
+        #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today Three" })
+        #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Future One" })
+        #expect(!menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Future Two" })
+        #expect(!menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Future Four" })
+        expectFooter(in: menu)
 
         // 2. Collapsed upcoming drops the "Upcoming" disclosure before dropping Today's rows.
         let collapsedParts = try buildParts(isUpcomingExpanded: false)
@@ -420,9 +510,9 @@ import Testing
         if let upcomingDisclosure = collapsedParts.upcomingDisclosure {
             #expect(!menu.items.contains { $0 === upcomingDisclosure })
         }
-        #expect(menu.items.contains { $0.title == "Today One" })
-        #expect(menu.items.contains { $0.title == "Today Two" })
-        #expect(menu.items.contains { $0.title == "Today Three" })
+        #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today One" })
+        #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today Two" })
+        #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today Three" })
 
         // 3. Tighter height trims Today rows into "N more events" so the footer still fits.
         session.replace(with: collapsedParts.items(limit: 1, maxUpcomingRows: 0, includeUpcomingSection: false), in: menu, before: eventsEndSeparator)
@@ -438,14 +528,10 @@ import Testing
             availableHeight: todayTrimAvailable
         )
         #expect(menu.size.height <= todayTrimAvailable - 24)
-        #expect(menu.items.contains { $0.title == "Today One" })
-        #expect(!menu.items.contains { $0.title == "Today Three" })
+        #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today One" })
+        #expect(!menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today Three" })
         #expect(menu.items.contains { $0.submenu != nil })
-        #expect(menu.items.suffix(3).map(\.title) == [
-            String(localized: "Open Calendar"),
-            String(localized: "Settings…"),
-            String(localized: "Quit Mencal"),
-        ])
+        expectFooter(in: menu)
     }
 
     @Test func expandingEarlierOnAShortScreenKeepsTheFooterVisible() throws {
@@ -502,11 +588,7 @@ import Testing
         _ = disclosure.accessibilityPerformPress()
 
         #expect(menu.size.height <= availableHeight - 24)
-        #expect(menu.items.suffix(3).map(\.title) == [
-            String(localized: "Open Calendar"),
-            String(localized: "Settings…"),
-            String(localized: "Quit Mencal"),
-        ])
+        expectFooter(in: menu)
         let disclosureIndex = menu.index(of: try #require(parts.earlierDisclosure.first))
         let overflow = menu.items[disclosureIndex + 1]
         #expect(overflow.submenu != nil)
@@ -577,17 +659,191 @@ import Testing
             let disclosure = try #require(disclosureItem.view as? MenuDisclosureItemView)
             #expect(disclosure.isExpanded)
             #expect(menu.size.height <= availableHeight - 24)
-            #expect(menu.items.suffix(3).map(\.title) == [
-                String(localized: "Open Calendar"),
-                String(localized: "Settings…"),
-                String(localized: "Quit Mencal"),
-            ])
+            expectFooter(in: menu)
             let expanded = try #require(session.expandedDisclosureItems[ObjectIdentifier(disclosureItem)])
             let disclosureIndex = menu.index(of: disclosureItem)
             #expect(Array(menu.items[(disclosureIndex + 1)...].prefix(expanded.count)) == expanded)
             #expect(expanded.first?.submenu != nil)
             #expect(expanded.contains { ($0.view as? EventMenuItemView)?.isPast == true })
         }
+    }
+
+    @Test(arguments: [false, true])
+    func menuWidthMatchesCalendarWidthWithKeyEquivalentsAndWorstCaseAgenda(showWeekNumbers: Bool) throws {
+        let calendarWidth = MonthGrid.width(showWeekNumbers: showWeekNumbers) + CalendarMenuView.horizontalPadding * 2
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let calendarItem = NSMenuItem()
+        let calendarView = NSView(frame: NSRect(x: 0, y: 0, width: calendarWidth, height: 240))
+        calendarView.autoresizingMask = [.width]
+        calendarItem.view = calendarView
+        let eventsEndSeparator = NSMenuItem.separator()
+        let openItem = NSMenuItem()
+        let target = Target()
+
+        StatusItemController.addFixedItems(
+            to: menu,
+            calendarItem: calendarItem,
+            eventsEndSeparator: eventsEndSeparator,
+            openItem: openItem,
+            target: target
+        )
+        openItem.title = TextFitter(menuWidth: calendarWidth)
+            .topLevelTitle("Open Some Very Long Third-Party Calendar Application")
+
+        let calendar = gregorian("Europe/London")
+        let today = date(calendar, 2027, 9, 29)
+        let selectedDay = date(calendar, 2027, 9, 30)
+        let now = date(calendar, 2027, 9, 29, 15, 0)
+        let longTitle = "⚽ Newcastle United - Sunderland (Premier League Matchday)"
+        let longLocation = "St. James' Park, St. James' Street, Newcastle upon Tyne, NE1 4ST, United Kingdom — "
+            + String(repeating: "Entrance A ", count: 10)
+        let color = CGColor(red: 0.9, green: 0.2, blue: 0.2, alpha: 1)
+
+        var dayEvents = DayEvents()
+        let pastEvent = CalendarEvent(
+            calendarItemIdentifier: "past",
+            calendarID: "cal",
+            calendarTitle: "Work Calendar",
+            title: "Morning Standup with Extended Engineering Team",
+            start: date(calendar, 2027, 9, 29, 9, 0),
+            end: date(calendar, 2027, 9, 29, 10, 0),
+            isAllDay: false,
+            location: longLocation,
+            color: color
+        )
+        let liveEvent = CalendarEvent(
+            calendarItemIdentifier: "live",
+            calendarID: "cal",
+            calendarTitle: "Work Calendar",
+            title: longTitle,
+            start: date(calendar, 2027, 9, 29, 14, 0),
+            end: date(calendar, 2027, 9, 29, 16, 0),
+            isAllDay: false,
+            location: longLocation,
+            color: color
+        )
+        dayEvents.append(pastEvent, cap: EventLayout.maxEventsPerDay)
+        dayEvents.append(liveEvent, cap: EventLayout.maxEventsPerDay)
+
+        let upcomingEvent = CalendarEvent(
+            calendarItemIdentifier: "upcoming",
+            calendarID: "cal",
+            calendarTitle: "Work Calendar",
+            title: longTitle,
+            start: date(calendar, 2027, 9, 30, 11, 0),
+            end: date(calendar, 2027, 9, 30, 12, 0),
+            isAllDay: false,
+            location: longLocation,
+            color: color
+        )
+        let upcomingGroup = AgendaRange.UpcomingDayGroup(
+            day: selectedDay,
+            title: "Tomorrow Thursday 30 September 2027",
+            events: [upcomingEvent]
+        )
+
+        let session = MenuAgendaSession()
+        let dummySelector = NSSelectorFromString("description")
+        let outlook = CalendarApp(
+            bundleID: "com.microsoft.Outlook",
+            url: URL(fileURLWithPath: "/Applications/Microsoft Outlook.app"),
+            name: "Microsoft Outlook"
+        )
+
+        // 1. Long date header ("Tomorrow Thursday 30 September 2027"), 200-char location, and expanded upcoming.
+        var futureEvents = DayEvents()
+        futureEvents.append(upcomingEvent, cap: EventLayout.maxEventsPerDay)
+        let futureSelection = DaySelection(
+            day: selectedDay,
+            today: today,
+            now: now,
+            calendar: calendar,
+            events: futureEvents,
+            width: calendarWidth,
+            upcomingDays: [upcomingGroup]
+        )
+        let futureParts = try #require(DayEventMenuItems.parts(
+            for: futureSelection,
+            isUpcomingExpanded: true,
+            fitter: TextFitter(menuWidth: calendarWidth),
+            bars: BarImages(),
+            calendarApp: outlook,
+            target: target,
+            openEvent: dummySelector,
+            openCalendar: dummySelector
+        ))
+        StatusItemController.fitEventItems(
+            parts: futureParts,
+            in: menu,
+            before: eventsEndSeparator,
+            session: session,
+            availableHeight: nil
+        )
+        #expect(menu.size.width == calendarWidth)
+
+        // 2. Today with collapsed upcoming, then expanded upcoming, then expanded earlier.
+        for isUpcomingExpanded in [false, true] {
+            let todaySelection = DaySelection(
+                day: today,
+                today: today,
+                now: now,
+                calendar: calendar,
+                events: dayEvents,
+                width: calendarWidth,
+                upcomingDays: [upcomingGroup]
+            )
+            let todayParts = try #require(DayEventMenuItems.parts(
+                for: todaySelection,
+                isUpcomingExpanded: isUpcomingExpanded,
+                isEarlierExpanded: isUpcomingExpanded,
+                fitter: TextFitter(menuWidth: calendarWidth),
+                bars: BarImages(),
+                calendarApp: outlook,
+                target: target,
+                openEvent: dummySelector,
+                openCalendar: dummySelector
+            ))
+            StatusItemController.fitEventItems(
+                parts: todayParts,
+                in: menu,
+                before: eventsEndSeparator,
+                session: session,
+                availableHeight: nil
+            )
+            #expect(menu.size.width == calendarWidth)
+        }
+
+        // 3. Capped day with a third-party CalendarApp placing `calendarLinkItem` directly at top level.
+        var cappedEvents = DayEvents()
+        for _ in 0..<100 {
+            cappedEvents.append(pastEvent, cap: 1)
+        }
+        let cappedSelection = DaySelection(
+            day: today,
+            today: today,
+            now: now,
+            calendar: calendar,
+            events: cappedEvents,
+            width: calendarWidth
+        )
+        let cappedParts = try #require(DayEventMenuItems.parts(
+            for: cappedSelection,
+            fitter: TextFitter(menuWidth: calendarWidth),
+            bars: BarImages(),
+            calendarApp: outlook,
+            target: target,
+            openEvent: dummySelector,
+            openCalendar: dummySelector
+        ))
+        StatusItemController.fitEventItems(
+            parts: cappedParts,
+            in: menu,
+            before: eventsEndSeparator,
+            session: session,
+            availableHeight: nil
+        )
+        #expect(menu.size.width == calendarWidth)
     }
 }
 

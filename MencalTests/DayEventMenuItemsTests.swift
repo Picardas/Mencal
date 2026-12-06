@@ -303,8 +303,10 @@ import Testing
         #expect(toggledStates == [true])
         #expect(revealedUpcoming.count == 2)
         let subheader = try #require(revealedUpcoming[0].view as? MenuSubheaderView)
-        #expect(subheader.accessibilityLabel() == revealedUpcoming[0].title)
-        #expect(revealedUpcoming[0].title != revealedUpcoming[0].title.uppercased())
+        #expect(revealedUpcoming[0].title.isEmpty)
+        let subheaderLabel = try #require(subheader.accessibilityLabel())
+        #expect(!subheaderLabel.isEmpty)
+        #expect(subheaderLabel != subheaderLabel.uppercased())
         let compactRow = try #require(revealedUpcoming[1].view as? CompactUpcomingEventView)
         #expect(compactRow.frame.height == 28)
         #expect((revealedUpcoming[1].representedObject as? CalendarEvent)?.title == "Tomorrow Sync")
@@ -359,13 +361,17 @@ import Testing
         )
     }
 
-    @Test func aDayPastItsCapWhoseKeptEventsHaveAllEndedShowsOnlyTheLinkToCalendar() {
+    @Test func aDayPastItsCapWhoseKeptEventsHaveAllEndedShowsOnlyTheLinkToCalendar() throws {
         let menu = cappedItems(kept: 2, hour: 9, count: 5, now: date(calendar, 2026, 11, 20, 12))
+        #expect(menu.count == 3)
         #expect(!menu.contains { $0.title == String(localized: "No more events today") })
         #expect(!menu.contains { $0.title == String(localized: "No events") })
-        #expect(menu.map(\.title) == [menu[0].title,
-                                       String(localized: "\(2) earlier events"),
-                                       CalendarApp.appleCalendar.moreEventsTitle(3)])
+        #expect(menu[0].view is MenuDayHeaderView)
+        #expect(menu[0].title.isEmpty)
+        let earlier = try #require(menu[1].view as? MenuDisclosureItemView)
+        #expect(menu[1].title.isEmpty)
+        #expect(earlier.displayedTitleString == String(localized: "\(2) earlier events"))
+        #expect(menu[2].title == CalendarApp.appleCalendar.moreEventsTitle(3))
     }
 
     @Test func aDayWithNoEventsStillShowsNoEvents() {
@@ -431,7 +437,9 @@ import Testing
     }
 
     private func shape(_ items: [NSMenuItem]) -> [String] {
-        items.map { "\($0.title)|\($0.hasSubmenu)|\(($0.representedObject as? CalendarEvent)?.title ?? "")|\($0.view is MenuDisclosureItemView)" }
+        items.map {
+            "\($0.title)|\($0.view?.accessibilityLabel() ?? "")|\($0.hasSubmenu)|\(($0.representedObject as? CalendarEvent)?.title ?? "")|\($0.view is MenuDisclosureItemView)"
+        }
     }
 
     @Test func theRowsEqualWhatAFullRebuildAtThatLimitProduced() throws {
@@ -499,19 +507,31 @@ import Testing
             location: "Slowbrooke Pool", color: base.color
         )
         let menu = items([withLocation, meeting(17)], now: date(calendar, 2026, 11, 20, 7))
-        let subtitles = menu.compactMap(\.subtitle)
-        #expect(subtitles.count == 2)
-        #expect(subtitles[0].split(separator: "\n").last == "Slowbrooke Pool")
-        #expect(subtitles[0].split(separator: "\n").count == 2)
-        #expect(!subtitles[1].contains("\n"))
-        let firstView = try #require(menu[1].view)
-        let secondView = try #require(menu[2].view)
+        #expect(menu[1].subtitle == nil)
+        #expect(menu[2].subtitle == nil)
+        let firstView = try #require(menu[1].view as? EventMenuItemView)
+        let secondView = try #require(menu[2].view as? EventMenuItemView)
+        #expect(firstView.subtitleLines.count == 2)
+        #expect(firstView.subtitleLines.last == "Slowbrooke Pool")
+        #expect(secondView.subtitleLines.count == 1)
         #expect(firstView.frame.height > secondView.frame.height)
     }
 
-    @Test func longTitlesAreShortenedToTheCalendarsWidth() {
+    @Test func longTitlesAreShortenedToTheCalendarsWidth() throws {
         let long = String(repeating: "Quarterly planning ", count: 10)
-        let title = items([meeting(15, title: DisplayText.line(long))], now: date(calendar, 2026, 11, 20, 7))[1].title
+        let built = items(
+            [meeting(15, title: DisplayText.line(long)), meeting(16, title: DisplayText.line(long))],
+            now: date(calendar, 2026, 11, 20, 7),
+            limit: 1
+        )
+        #expect(built[1].title.isEmpty)
+        #expect(built[1].subtitle == nil)
+        let inlineView = try #require(built[1].view as? EventMenuItemView)
+        #expect(inlineView.displayTitle == DisplayText.line(long))
+
+        let submenu = try #require(built.last?.submenu)
+        submenu.delegate?.menuNeedsUpdate?(submenu)
+        let title = try #require(submenu.items.first?.title)
         #expect(title.hasSuffix("…"))
         #expect(title.count < long.count)
     }
@@ -597,7 +617,7 @@ import Testing
         let day = try busiestDay(busy.events)
         #expect(ICSFixture.dayEvents(busy.events, on: day).count == 12)
         try expectBusyDay(busy.events)
-        #expect(menu(for: busy.events, on: day).all.contains { $0.title == String(localized: "Untitled") })
+        #expect(menu(for: busy.events, on: day).all.contains { ($0.representedObject as? CalendarEvent)?.title == String(localized: "Untitled") })
     }
 
     @Test(.notInSandbox("the busy year (06–08) is read from $BUILD_ROOT/fixtures"), .needsBusyYear)
@@ -615,6 +635,7 @@ import Testing
             let (_, dayEvents, all) = menu(for: hostile.events, on: day)
             #expect(dayEvents.count > 0)
             #expect(!all.contains { hiddenTitles.contains($0.title) })
+            #expect(!all.compactMap { ($0.view as? EventMenuItemView)?.displayTitle }.contains { hiddenTitles.contains($0) })
             #expect(!all.compactMap { $0.representedObject as? CalendarEvent }.contains { hiddenTitles.contains($0.title) })
         }
     }
@@ -630,9 +651,21 @@ import Testing
         try #require(!days.isEmpty)
         for day in days {
             let all = menu(for: hostile.events, on: day).all
-            let texts = all.flatMap { [$0.title, $0.subtitle ?? ""] }
+            let texts = all.flatMap { item -> [String] in
+                var collected = [item.title, item.subtitle ?? ""]
+                if let label = item.view?.accessibilityLabel() { collected.append(label) }
+                if let eventView = item.view as? EventMenuItemView {
+                    collected.append(eventView.displayTitle)
+                    collected.append(contentsOf: eventView.subtitleLines)
+                }
+                if let compactView = item.view as? CompactUpcomingEventView {
+                    collected.append(compactView.event.title)
+                }
+                return collected
+            }
             #expect(!texts.contains { $0.unicodeScalars.contains(where: isBad) })
             #expect(!all.contains { $0.title.contains("\n") })
+            #expect(!all.compactMap { ($0.view as? EventMenuItemView)?.displayTitle }.contains { $0.contains("\n") })
         }
     }
 
@@ -1331,12 +1364,15 @@ import Testing
         #expect(expandedUpcoming.displayedTitleString.contains(" · "))
 
         let tomorrowSubheader = try #require(expanded[6].view as? MenuSubheaderView)
-        #expect(!expanded[6].title.contains("·"))
-        #expect(tomorrowSubheader.accessibilityLabel() == expanded[6].title)
+        #expect(expanded[6].title.isEmpty)
+        let tomorrowLabel = try #require(tomorrowSubheader.accessibilityLabel())
+        #expect(!tomorrowLabel.contains("·"))
         #expect((expanded[7].view as? CompactUpcomingEventView)?.event.title == "Tomorrow Briefing")
 
-        #expect(expanded[8].view is MenuSubheaderView)
-        #expect(!expanded[8].title.contains("·"))
+        let mondaySubheader = try #require(expanded[8].view as? MenuSubheaderView)
+        #expect(expanded[8].title.isEmpty)
+        let mondayLabel = try #require(mondaySubheader.accessibilityLabel())
+        #expect(!mondayLabel.contains("·"))
         #expect((expanded[9].view as? CompactUpcomingEventView)?.event.title == "Design Sync")
         #expect((expanded[10].view as? CompactUpcomingEventView)?.event.title == "Roadmap Review")
 

@@ -21,6 +21,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let hotKey: GlobalHotKey
     private var isOpeningFromHotKey = false
     private var isOpeningFallbackPopUp = false
+    private weak var pendingKeyEquivalentItem: NSMenuItem?
 
     private let calendarItem = NSMenuItem()
     private let openItem = NSMenuItem()
@@ -158,22 +159,24 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(eventsEndSeparator)
 
+        // No target: the responder chain delivers it to the app delegate.
+        menu.addItem(NSMenuItem(
+            title: String(localized: "Settings…"),
+            action: #selector(AppDelegate.showSettings(_:)),
+            keyEquivalent: ","
+        ))
+
         // Named after the calendar app as each opening is prepared.
         openItem.title = String(localized: "Open Calendar")
         openItem.action = #selector(StatusItemController.openCalendar)
         openItem.target = target
         menu.addItem(openItem)
 
-        // No target: the responder chain delivers it to the app delegate.
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(
-            title: String(localized: "Settings…"),
-            action: #selector(AppDelegate.showSettings(_:)),
-            keyEquivalent: ""
-        ))
-        menu.addItem(NSMenuItem(
-            title: String(localized: "Quit Mencal"),
+            title: String(localized: "Quit"),
             action: #selector(NSApplication.terminate(_:)),
-            keyEquivalent: ""
+            keyEquivalent: "q"
         ))
     }
 
@@ -209,6 +212,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         guard menu === self.menu else { return }
+        pendingKeyEquivalentItem = nil
         // Nothing prepared yet (no `menuNeedsUpdate` call): this opening's timings start here.
         if !opening.isPrepared { beginStages() }
         let began = ContinuousClock.now
@@ -294,7 +298,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         time(.calendarApp) {
             let app = CalendarApp.current(defaults: defaults)
             openingApp = app
-            openItem.title = app.openTitle
+            let calendarWidth = MonthGrid.width(
+                showWeekNumbers: defaults.bool(forKey: PrefKey.showWeekNumbers)
+            ) + CalendarMenuView.horizontalPadding * 2
+            openItem.title = TextFitter(menuWidth: calendarWidth).topLevelTitle(app.openTitle)
         }
         let view = time(.hostingView) {
             let dismiss = DismissMenuAction { [weak self] in self?.menu.cancelTracking() }
@@ -323,6 +330,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             let size = view.fittingSize
             view.sizingOptions = []
             view.setFrameSize(size)
+            view.autoresizingMask = [.width]
         }
         time(.menuItem) { calendarItem.view = view }
         time(.eventItems) {
@@ -595,7 +603,47 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
+    /// Returns the first visible, enabled item in `menu` whose key equivalent matches `event`.
+    static func matchingKeyEquivalentItem(in menu: NSMenu, for event: NSEvent) -> NSMenuItem? {
+        let mask: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+        let modifiers = event.modifierFlags.intersection(mask)
+        guard let characters = event.charactersIgnoringModifiers?.lowercased(), !characters.isEmpty else {
+            return nil
+        }
+        return menu.items.first { item in
+            guard !item.isHidden,
+                  item.isEnabled,
+                  !item.isSeparatorItem,
+                  item.action != nil,
+                  !item.keyEquivalent.isEmpty,
+                  item.keyEquivalent.lowercased() == characters
+            else { return false }
+            var expected = item.keyEquivalentModifierMask.intersection(mask)
+            if item.keyEquivalent != item.keyEquivalent.lowercased() {
+                expected.insert(.shift)
+            }
+            return expected == modifiers
+        }
+    }
+
     func handleTrackingKeyDown(_ event: NSEvent) -> NSEvent? {
+        if let item = Self.matchingKeyEquivalentItem(in: menu, for: event) {
+            if !event.isARepeat {
+                pendingKeyEquivalentItem = item
+                menu.cancelTracking()
+                RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, let item = self.pendingKeyEquivalentItem else { return }
+                        self.pendingKeyEquivalentItem = nil
+                        let index = self.menu.index(of: item)
+                        guard index >= 0 else { return }
+                        self.menu.performActionForItem(at: index)
+                    }
+                }
+            }
+            return nil
+        }
+
         let highlightedKind: MenuKeyRouting.HighlightedItemKind = switch menu.highlightedItem {
         case nil: .none
         case let item? where item.view is MenuDisclosureItemView: .disclosure
