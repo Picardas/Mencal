@@ -206,7 +206,7 @@ import Testing
         )
     }
 
-    @Test func dayHeaderPartsEmphasizesRelativeWordAndCompactTitlesUseSentenceCase() {
+    @Test func dayHeaderPartsEmphasizesRelativeWord() {
         let today = date(calendar, 2026, 11, 20)
         let locale = Locale(identifier: "en_GB")
 
@@ -217,50 +217,88 @@ import Testing
         let later = date(calendar, 2026, 11, 24)
         let laterParts = DayAgendaLogic.dayHeaderParts(for: later, today: today, calendar: calendar, locale: locale)
         #expect(laterParts.emphasizedRange.map { String(laterParts.full[$0]) } == "Tuesday 24 November")
-
-        let tomorrowTitle = DayAgendaLogic.compactUpcomingDayTitle(
-            for: date(calendar, 2026, 11, 21), today: today, calendar: calendar, locale: locale
-        )
-        #expect(tomorrowTitle.hasPrefix("Tomorrow 21 Nov"))
-        #expect(tomorrowTitle != tomorrowTitle.uppercased())
-
-        let sundayTitle = DayAgendaLogic.compactUpcomingDayTitle(
-            for: date(calendar, 2026, 11, 22), today: today, calendar: calendar, locale: locale
-        )
-        #expect(sundayTitle == "Sunday 22 Nov")
-        #expect(sundayTitle != sundayTitle.uppercased())
-
-        let nextYearTitle = DayAgendaLogic.compactUpcomingDayTitle(
-            for: date(calendar, 2027, 1, 4), today: today, calendar: calendar, locale: locale
-        )
-        #expect(nextYearTitle == "Monday, 4 Jan 2027")
     }
 
-    @Test func compactStartTimeTextShowsStartTimeAllDayOrUntil() {
-        let locale = Locale(identifier: "en_GB")
-        let nov20 = date(calendar, 2026, 11, 20)
-        let timed = meeting(14)
-        #expect(DayAgendaLogic.compactStartTimeText(for: timed, on: nov20, calendar: calendar, locale: locale) == "14:00")
+    @Test func upcomingWeekdayTagFollowsLocaleCalendarSystemAndTimeZone() {
+        let friday = date(calendar, 2026, 11, 20)
+        let saturday = date(calendar, 2026, 11, 21)
 
-        let allDay = event(nov20, date(calendar, 2026, 11, 21), allDay: true, title: "Holiday")
-        #expect(DayAgendaLogic.compactStartTimeText(for: allDay, on: nov20, calendar: calendar, locale: locale) == String(localized: "All-day"))
+        #expect(DayAgendaLogic.upcomingWeekdayTag(for: friday, calendar: calendar, locale: Locale(identifier: "en_GB")) == "Fri")
+        #expect(DayAgendaLogic.upcomingWeekdayTag(for: saturday, calendar: calendar, locale: Locale(identifier: "en_US")) == "Sat")
 
-        let multiDayTimed = event(date(calendar, 2026, 11, 19, 20), date(calendar, 2026, 11, 21, 10), title: "Conference")
-        #expect(DayAgendaLogic.compactStartTimeText(for: multiDayTimed, on: nov20, calendar: calendar, locale: locale) == String(localized: "All-day"))
+        for identifier in ["en_GB", "en_US", "de_DE", "fr_FR", "ja_JP", "ar_SA"] {
+            let locale = Locale(identifier: identifier)
+            let expected = friday.formatted(
+                Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).weekday(.abbreviated)
+            )
+            let tag = DayAgendaLogic.upcomingWeekdayTag(for: friday, calendar: calendar, locale: locale)
+            #expect(!tag.isEmpty)
+            #expect(tag == expected)
+        }
 
-        let fullDayTimed = event(nov20, date(calendar, 2026, 11, 21), title: "24h Window")
-        #expect(DayAgendaLogic.compactStartTimeText(for: fullDayTimed, on: nov20, calendar: calendar, locale: locale) == String(localized: "All-day"))
+        for calendarID in [Calendar.Identifier.hebrew, .islamicCivil, .buddhist, .japanese] {
+            var nonGregorian = Calendar(identifier: calendarID)
+            nonGregorian.timeZone = calendar.timeZone
+            let locale = Locale(identifier: "en_US")
+            let expected = friday.formatted(
+                Date.FormatStyle(locale: locale, calendar: nonGregorian, timeZone: nonGregorian.timeZone).weekday(.abbreviated)
+            )
+            let tag = DayAgendaLogic.upcomingWeekdayTag(for: friday, calendar: nonGregorian, locale: locale)
+            #expect(tag == expected)
+            #expect(tag == "Fri")
+        }
 
-        let endsToday = event(date(calendar, 2026, 11, 19, 22), date(calendar, 2026, 11, 20, 9, 30), title: "Overnight")
-        #expect(DayAgendaLogic.compactStartTimeText(for: endsToday, on: nov20, calendar: calendar, locale: locale) == "Until 9:30")
-
+        // Same UTC instant crosses midnight into Saturday in Tokyo while still Friday in London.
+        let utcBoundaryInstant = Date(timeIntervalSince1970: 1_795_217_400) // 2026-11-20 23:30:00 UTC
+        let london = gregorian("Europe/London")
+        let tokyo = gregorian("Asia/Tokyo")
         let usLocale = Locale(identifier: "en_US")
-        let afternoonUS = DayAgendaLogic.compactStartTimeText(for: timed, on: nov20, calendar: calendar, locale: usLocale)
-        #expect(afternoonUS.contains("2:00"))
-        #expect(afternoonUS.contains("PM"))
-        let morningUS = DayAgendaLogic.compactStartTimeText(for: endsToday, on: nov20, calendar: calendar, locale: usLocale)
-        #expect(morningUS.hasPrefix("Until 9:30"))
-        #expect(morningUS.contains("AM"))
+        #expect(DayAgendaLogic.upcomingWeekdayTag(for: utcBoundaryInstant, calendar: london, locale: usLocale) == "Fri")
+        #expect(DayAgendaLogic.upcomingWeekdayTag(for: utcBoundaryInstant, calendar: tokyo, locale: usLocale) == "Sat")
+    }
+
+    @Test func upcomingVenueTextResolvesLocationProviderFallbackAndTitleDeduplication() throws {
+        let now = date(calendar, 2026, 11, 20, 10)
+        func makeEvent(title: String = "Planning", location: String?, meetingURL: URL? = nil) -> CalendarEvent {
+            let base = event(now, now.addingTimeInterval(3600), title: title)
+            return CalendarEvent(
+                calendarItemIdentifier: base.calendarItemIdentifier,
+                calendarID: base.calendarID,
+                calendarTitle: base.calendarTitle,
+                title: title,
+                start: base.start,
+                end: base.end,
+                isAllDay: false,
+                location: location,
+                color: base.color,
+                meetingURL: meetingURL
+            )
+        }
+
+        #expect(DayAgendaLogic.upcomingVenueText(for: makeEvent(location: "Dishoom Soho")) == "Dishoom Soho")
+        #expect(
+            DayAgendaLogic.upcomingVenueText(for: makeEvent(location: "https://meet.google.com/abc-defg-hij"))
+                == "Google Meet"
+        )
+        #expect(DayAgendaLogic.upcomingVenueText(for: makeEvent(location: "http://zoom.us/j/123456789")) == nil)
+
+        let zoomURL = try #require(URL(string: "https://us02web.zoom.us/j/123456789"))
+        let teamsURL = try #require(URL(string: "https://teams.microsoft.com/l/meetup-join/abc"))
+        let webexURL = try #require(URL(string: "https://acme.webex.com/meet/room"))
+        let facetimeURL = try #require(URL(string: "https://facetime.apple.com/join#v=1"))
+        let meetURL = try #require(URL(string: "https://meet.google.com/abc-defg-hij"))
+
+        #expect(DayAgendaLogic.upcomingVenueText(for: makeEvent(location: nil, meetingURL: zoomURL)) == "Zoom")
+        #expect(DayAgendaLogic.upcomingVenueText(for: makeEvent(location: nil, meetingURL: teamsURL)) == "Teams")
+        #expect(DayAgendaLogic.upcomingVenueText(for: makeEvent(location: nil, meetingURL: webexURL)) == "Webex")
+        #expect(DayAgendaLogic.upcomingVenueText(for: makeEvent(location: nil, meetingURL: facetimeURL)) == "FaceTime")
+        #expect(DayAgendaLogic.upcomingVenueText(for: makeEvent(location: nil, meetingURL: meetURL)) == "Google Meet")
+
+        // Case-insensitive title deduplication suppresses both location and provider fallback labels.
+        #expect(DayAgendaLogic.upcomingVenueText(for: makeEvent(title: "Gym", location: "gym")) == nil)
+        #expect(DayAgendaLogic.upcomingVenueText(for: makeEvent(title: "zoom", location: nil, meetingURL: zoomURL)) == nil)
+        #expect(DayAgendaLogic.upcomingVenueText(for: makeEvent(title: "Google Meet", location: nil, meetingURL: meetURL)) == nil)
+        #expect(DayAgendaLogic.upcomingVenueText(for: makeEvent(location: "   ")) == nil)
     }
 
     @Test func statePopulatesUpcomingDaysOnlyWhenUpcomingWeekApplies() throws {
@@ -413,9 +451,7 @@ import Testing
     @Test func tomorrowAndLaterDayTitlesUseExactFormattingWithoutMidDotAndUpcomingDetailMatchesLiteral() {
         let today = date(calendar, 2026, 11, 20)
         let tomorrow = date(calendar, 2026, 11, 21)
-        let sunday = date(calendar, 2026, 11, 22)
         let tuesday = date(calendar, 2026, 11, 24)
-        let nextYear = date(calendar, 2027, 1, 4)
         let locale = Locale(identifier: "en_GB")
 
         let headerTomorrow = DayAgendaLogic.dayHeaderTitle(for: tomorrow, today: today, calendar: calendar, locale: locale)
@@ -425,22 +461,6 @@ import Testing
         let headerTuesday = DayAgendaLogic.dayHeaderTitle(for: tuesday, today: today, calendar: calendar, locale: locale)
         #expect(headerTuesday == "Tuesday 24 November")
         #expect(!headerTuesday.contains("·"))
-
-        let compactTomorrow = DayAgendaLogic.compactUpcomingDayTitle(for: tomorrow, today: today, calendar: calendar, locale: locale)
-        #expect(compactTomorrow == "Tomorrow 21 Nov")
-        #expect(!compactTomorrow.contains("·"))
-
-        let compactSunday = DayAgendaLogic.compactUpcomingDayTitle(for: sunday, today: today, calendar: calendar, locale: locale)
-        #expect(compactSunday == "Sunday 22 Nov")
-        #expect(!compactSunday.contains("·"))
-
-        let compactTuesday = DayAgendaLogic.compactUpcomingDayTitle(for: tuesday, today: today, calendar: calendar, locale: locale)
-        #expect(compactTuesday == "Tuesday 24 Nov")
-        #expect(!compactTuesday.contains("·"))
-
-        let compactNextYear = DayAgendaLogic.compactUpcomingDayTitle(for: nextYear, today: today, calendar: calendar, locale: locale)
-        #expect(compactNextYear == "Monday, 4 Jan 2027")
-        #expect(!compactNextYear.contains("·"))
 
         #expect(DayAgendaLogic.upcomingDetail(count: 3) == " · 3 this week")
     }

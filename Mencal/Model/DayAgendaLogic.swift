@@ -144,58 +144,33 @@ enum DayAgendaLogic {
         return (full, full.range(of: relative))
     }
 
-    /// Sentence-case day heading for compact upcoming groups (e.g. `"Tomorrow 28 Nov"`,
-    /// `"Sunday, 29 Nov"`), keeping full localization and zero all-caps styling.
-    static func compactUpcomingDayTitle(
+    /// Localized short weekday pill label for an upcoming-day row (e.g. `"Thu"`),
+    /// following the user's `locale`, `calendar` system, and `calendar.timeZone`.
+    nonisolated static func upcomingWeekdayTag(
         for day: Date,
-        today: Date,
         calendar: Calendar,
         locale: Locale? = nil
     ) -> String {
         let resolvedLocale = locale ?? .autoupdatingCurrent
-        let sameYear = calendar.isDate(day, equalTo: today, toGranularity: .year)
-        let offset = EventLayout.dayOffset(from: today, to: day, calendar: calendar)
-        if offset == 1 {
-            var style = Date.FormatStyle(locale: resolvedLocale, calendar: calendar, timeZone: calendar.timeZone)
-                .day().month(.abbreviated)
-            if !sameYear { style = style.year() }
-            let date = day.formatted(style)
-            let formatter = locale.map(makeRelativeFormatter) ?? relativeFormatter
-            let relative = formatter.localizedString(from: DateComponents(day: offset))
-            return String(
-                localized: "menu.header.relativeDate",
-                defaultValue: "\(relative) \(date)",
-                comment: "Relative day name (Today, Tomorrow, Yesterday), then the formatted date"
-            )
-        }
-        var style = Date.FormatStyle(locale: resolvedLocale, calendar: calendar, timeZone: calendar.timeZone)
-            .weekday(.wide).day().month(.abbreviated)
-        if !sameYear { style = style.year() }
+        let style = Date.FormatStyle(
+            locale: resolvedLocale,
+            calendar: calendar,
+            timeZone: calendar.timeZone
+        ).weekday(.abbreviated)
         return day.formatted(style)
     }
 
-    /// Compact right-aligned start time for future events (`"10:00"`, `"All-day"`, or `"Until 09:30"`).
-    static func compactStartTimeText(
-        for event: CalendarEvent,
-        on day: Date,
-        calendar: Calendar,
-        locale: Locale = .autoupdatingCurrent
-    ) -> String {
-        if event.isAllDay {
-            return String(localized: "All-day")
-        }
-        let dayEnd = EventLayout.nextDay(after: day, calendar: calendar)
-        if event.start < day && event.end >= dayEnd {
-            return String(localized: "All-day")
-        }
-        let time = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: calendar.timeZone)
-        if event.start < day {
-            return String(localized: "Until \(event.end.formatted(time))")
-        }
-        if event.start == day && event.end == dayEnd {
-            return String(localized: "All-day")
-        }
-        return event.start.formatted(time)
+    /// Concise venue label for an upcoming-day row: uses `compactLocationText(for:)`, falling
+    /// back to a recognized `MeetingLink.venueLabel(for:)` from `meetingURL`, and suppressing
+    /// duplicates matching `event.title` case-insensitively.
+    nonisolated static func upcomingVenueText(for event: CalendarEvent) -> String? {
+        let venue = compactLocationText(for: event)
+            ?? event.meetingURL.flatMap(MeetingLink.venueLabel(for:))
+        guard let venue,
+              !venue.isEmpty,
+              venue.localizedCaseInsensitiveCompare(event.title) != .orderedSame
+        else { return nil }
+        return venue
     }
 
     nonisolated static func upcomingDetail(count: Int) -> String {

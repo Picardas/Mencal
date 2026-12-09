@@ -272,29 +272,44 @@ final class MenuAgendaSession {
     /// while `menu.size.height > maxHeight`; never removes `separator` or footer items.
     func trimTrailingItems(in menu: NSMenu, separator: NSMenuItem, whileExceeding maxHeight: CGFloat) {
         while menu.size.height > maxHeight {
-            let sepIdx = menu.index(of: separator)
-            guard sepIdx > 0 else { break }
-            let trackedIDs = Set(eventItems.map(ObjectIdentifier.init))
-            guard let victim = menu.items[..<sepIdx].last(where: {
-                !$0.isHidden && trackedIDs.contains(ObjectIdentifier($0))
-            }) else { break }
-            if let current = highlightedPillView, victim.view === current {
-                clearHighlight()
-            }
-            menu.removeItem(victim)
-            eventItems.removeAll { $0 === victim }
-            for key in Array(expandedDisclosureItems.keys) {
-                guard var items = expandedDisclosureItems[key] else { continue }
-                items.removeAll { $0 === victim }
-                if items.isEmpty {
-                    expandedDisclosureItems.removeValue(forKey: key)
-                } else {
-                    expandedDisclosureItems[key] = items
-                }
-            }
+            guard let victim = lastVisibleTrackedItem(in: menu, before: separator) else { break }
+            removeTrackedItem(victim, from: menu)
+        }
+        // Dropping an event row can expose a trailing UpcomingDayDividerView (or upcomingSeparator
+        // if a direct caller trims past upcomingDisclosure) right before `separator` even if
+        // `menu.size.height <= maxHeight` was just reached.
+        while let trailing = lastVisibleTrackedItem(in: menu, before: separator),
+              trailing.view is UpcomingDayDividerView || trailing.isSeparatorItem {
+            removeTrackedItem(trailing, from: menu)
         }
         if !eventItems.contains(where: { $0.menu === menu }), separator.menu === menu {
             menu.removeItem(separator)
+        }
+    }
+
+    private func lastVisibleTrackedItem(in menu: NSMenu, before separator: NSMenuItem) -> NSMenuItem? {
+        let sepIdx = menu.index(of: separator)
+        guard sepIdx > 0 else { return nil }
+        let trackedIDs = Set(eventItems.map(ObjectIdentifier.init))
+        return menu.items[..<sepIdx].last {
+            !$0.isHidden && trackedIDs.contains(ObjectIdentifier($0))
+        }
+    }
+
+    private func removeTrackedItem(_ victim: NSMenuItem, from menu: NSMenu) {
+        if let current = highlightedPillView, victim.view === current {
+            clearHighlight()
+        }
+        menu.removeItem(victim)
+        eventItems.removeAll { $0 === victim }
+        for key in Array(expandedDisclosureItems.keys) {
+            guard var items = expandedDisclosureItems[key] else { continue }
+            items.removeAll { $0 === victim }
+            if items.isEmpty {
+                expandedDisclosureItems.removeValue(forKey: key)
+            } else {
+                expandedDisclosureItems[key] = items
+            }
         }
     }
 

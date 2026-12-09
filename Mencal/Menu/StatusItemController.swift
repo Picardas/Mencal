@@ -740,6 +740,38 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
+    static func highlightedItemKind(for item: NSMenuItem?) -> MenuKeyRouting.HighlightedItemKind {
+        switch item {
+        case nil: .none
+        case let item? where item.view is MenuDisclosureItemView: .disclosure
+        case let item? where item.view is any MenuEventRowView: .eventRow
+        case let item?: .nativeItem(hasSubmenu: item.hasSubmenu)
+        }
+    }
+
+    static func dispatchTrackingDecision(
+        _ decision: MenuKeyRouting.Decision,
+        event: NSEvent,
+        highlightedItem: NSMenuItem?,
+        sendToCalendar: (CalendarKey) -> Void
+    ) -> NSEvent? {
+        switch decision {
+        case .toggleDisclosure:
+            guard let disclosure = highlightedItem?.view as? MenuDisclosureItemView else { return event }
+            disclosure.toggle()
+            return nil
+        case .openEvent:
+            guard let row = highlightedItem?.view as? any MenuEventRowView else { return event }
+            row.openEvent()
+            return nil
+        case .sendToCalendar(let key):
+            sendToCalendar(key)
+            return nil
+        case .passToMenu:
+            return event
+        }
+    }
+
     func handleTrackingKeyDown(_ event: NSEvent) -> NSEvent? {
         if let item = Self.matchingKeyEquivalentItem(in: menu, for: event) {
             if !event.isARepeat {
@@ -758,12 +790,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             return nil
         }
 
-        let highlightedKind: MenuKeyRouting.HighlightedItemKind = switch menu.highlightedItem {
-        case nil: .none
-        case let item? where item.view is MenuDisclosureItemView: .disclosure
-        case let item? where item.view is EventMenuItemView || item.view is CompactUpcomingEventView: .eventRow
-        case let item?: .nativeItem(hasSubmenu: item.hasSubmenu)
-        }
+        let highlightedKind = Self.highlightedItemKind(for: menu.highlightedItem)
         let flags = event.modifierFlags
         let characters = flags.contains(.option)
             ? (event.characters ?? "")
@@ -781,28 +808,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             zoom: keyBridge?.currentZoom ?? .month,
             isRightToLeft: isRightToLeft
         )
-        switch decision {
-        case .toggleDisclosure:
-            guard let disclosure = menu.highlightedItem?.view as? MenuDisclosureItemView else { return event }
-            disclosure.toggle()
-            return nil
-        case .openEvent:
-            if let row = menu.highlightedItem?.view as? EventMenuItemView {
-                row.openEvent()
-                return nil
-            }
-            if let row = menu.highlightedItem?.view as? CompactUpcomingEventView {
-                row.openEvent()
-                return nil
-            }
-            return event
-        case .sendToCalendar(let key):
-            guard let keyBridge else { return event }
-            keyBridge.send(key)
-            return nil
-        case .passToMenu:
+        if case .sendToCalendar = decision, keyBridge == nil {
             return event
         }
+        return Self.dispatchTrackingDecision(
+            decision,
+            event: event,
+            highlightedItem: menu.highlightedItem,
+            sendToCalendar: { key in
+                keyBridge?.send(key)
+            }
+        )
     }
 
     // MARK: - Global hotkey

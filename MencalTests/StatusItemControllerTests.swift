@@ -484,10 +484,50 @@ import Testing
             ))
         }
 
-        // 1. Expanded upcoming trims trailing lookahead rows before Today's rows.
+        // 1. Expanded upcoming trims trailing lookahead rows before Today's rows, with zero orphaned dividers.
         let expandedParts = try buildParts(isUpcomingExpanded: true)
         session.replace(with: expandedParts.items(limit: 3, maxUpcomingRows: 4), in: menu, before: settingsItem, separator: eventsEndSeparator)
         let fullExpandedHeight = menu.size.height
+        #expect(menu.items.filter { $0.view is UpcomingDayDividerView }.count == 1)
+
+        // Mid-group trim (3 rows): keeps 1 divider between Tomorrow and Sunday.
+        session.replace(with: expandedParts.items(limit: 3, maxUpcomingRows: 3), in: menu, before: settingsItem, separator: eventsEndSeparator)
+        let threeUpcomingHeight = menu.size.height
+        let threeTightAvailable = threeUpcomingHeight + StatusItemController.screenMargin + 2
+        StatusItemController.fitEventItems(
+            parts: expandedParts,
+            in: menu,
+            before: settingsItem,
+            separator: eventsEndSeparator,
+            session: session,
+            availableHeight: threeTightAvailable
+        )
+        #expect(menu.size.height <= threeTightAvailable - StatusItemController.screenMargin)
+        #expect(menu.items.filter { $0.view is UpcomingDayDividerView }.count == 1)
+        #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Future Three" })
+        #expect(!menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Future Four" })
+        #expect(!(menu.items[menu.index(of: eventsEndSeparator) - 1].view is UpcomingDayDividerView))
+        expectFooter(in: menu)
+
+        // Exact group boundary trim (2 rows): drops divider cleanly so zero dividers remain.
+        session.replace(with: expandedParts.items(limit: 3, maxUpcomingRows: 2), in: menu, before: settingsItem, separator: eventsEndSeparator)
+        let twoUpcomingHeight = menu.size.height
+        let twoTightAvailable = twoUpcomingHeight + StatusItemController.screenMargin + 2
+        StatusItemController.fitEventItems(
+            parts: expandedParts,
+            in: menu,
+            before: settingsItem,
+            separator: eventsEndSeparator,
+            session: session,
+            availableHeight: twoTightAvailable
+        )
+        #expect(menu.size.height <= twoTightAvailable - StatusItemController.screenMargin)
+        #expect(menu.items.filter { $0.view is UpcomingDayDividerView }.isEmpty)
+        #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Future Two" })
+        #expect(!menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Future Three" })
+        expectFooter(in: menu)
+
+        // Single-row trim (1 row): keeps Today rows and Future One with zero dividers.
         session.replace(with: expandedParts.items(limit: 3, maxUpcomingRows: 1), in: menu, before: settingsItem, separator: eventsEndSeparator)
         let oneUpcomingHeight = menu.size.height
         #expect(oneUpcomingHeight < fullExpandedHeight)
@@ -502,6 +542,7 @@ import Testing
             availableHeight: expandedTightAvailable
         )
         #expect(menu.size.height <= expandedTightAvailable - StatusItemController.screenMargin)
+        #expect(menu.items.filter { $0.view is UpcomingDayDividerView }.isEmpty)
         #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today One" })
         #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today Two" })
         #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today Three" })
@@ -1024,6 +1065,137 @@ import Testing
         expectFooter(in: menu)
         let pastOnlyEarlierItem = try #require(pastOnlyParts.earlierDisclosure.first)
         #expect(session.expandedDisclosureItems[ObjectIdentifier(pastOnlyEarlierItem)] == nil)
+    }
+
+    @Test func highlightedItemKindAndDispatchTrackingDecisionActivateUpcomingRowsAndSkipDividers() throws {
+        let calendar = gregorian("Europe/London")
+        let futureEvent = event(
+            date(calendar, 2026, 11, 21, 10, 0),
+            date(calendar, 2026, 11, 21, 11, 0),
+            title: "Roadmap"
+        )
+        var openedEvents: [CalendarEvent] = []
+        let upcomingItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        upcomingItem.representedObject = futureEvent
+        upcomingItem.view = UpcomingEventMenuItemView(
+            event: futureEvent,
+            dayLabel: "Tomorrow Saturday 21 November",
+            weekdayTag: "Sat",
+            timeText: "10:00 – 11:00",
+            namesCalendar: false,
+            width: 294,
+            onOpenEvent: { openedEvents.append($0) }
+        )
+
+        let todayItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        todayItem.view = EventMenuItemView(
+            event: futureEvent,
+            displayTitle: futureEvent.title,
+            subtitleLines: ["10:00 – 11:00"],
+            isInProgress: false,
+            width: 294,
+            onOpenEvent: { openedEvents.append($0) },
+            onJoinMeeting: { _ in }
+        )
+
+        let disclosureItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        disclosureItem.view = MenuDisclosureItemView(title: "Upcoming", style: .section, width: 294) { _ in }
+
+        let dividerItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        dividerItem.isEnabled = false
+        dividerItem.view = UpcomingDayDividerView(width: 294)
+
+        #expect(StatusItemController.highlightedItemKind(for: nil) == .none)
+        #expect(StatusItemController.highlightedItemKind(for: disclosureItem) == .disclosure)
+        #expect(StatusItemController.highlightedItemKind(for: todayItem) == .eventRow)
+        #expect(StatusItemController.highlightedItemKind(for: upcomingItem) == .eventRow)
+        #expect(StatusItemController.highlightedItemKind(for: dividerItem) == .nativeItem(hasSubmenu: false))
+
+        func keyEvent(_ characters: String, keyCode: UInt16) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: characters,
+                charactersIgnoringModifiers: characters,
+                isARepeat: false,
+                keyCode: keyCode
+            ))
+        }
+
+        // Return (36) and Keypad Enter (76) on UpcomingEventMenuItemView open the event and consume the key event.
+        for (chars, keyCode) in [("\r", UInt16(36)), ("\u{03}", UInt16(76))] {
+            let key = try keyEvent(chars, keyCode: keyCode)
+            let decision = MenuKeyRouting.decide(
+                keyCode: keyCode,
+                characters: chars,
+                hasCommand: false,
+                hasControl: false,
+                hasOption: false,
+                highlighted: StatusItemController.highlightedItemKind(for: upcomingItem),
+                calendarKeyboardEnabled: true,
+                zoom: .month,
+                isRightToLeft: false
+            )
+            #expect(decision == .openEvent)
+            let result = StatusItemController.dispatchTrackingDecision(
+                decision,
+                event: key,
+                highlightedItem: upcomingItem,
+                sendToCalendar: { _ in Issue.record("Did not expect sendToCalendar") }
+            )
+            #expect(result == nil)
+        }
+        #expect(openedEvents == [futureEvent, futureEvent])
+
+        // Space (49) on UpcomingEventMenuItemView passes through without opening the event.
+        let spaceKey = try keyEvent(" ", keyCode: 49)
+        let spaceDecision = MenuKeyRouting.decide(
+            keyCode: 49,
+            characters: " ",
+            hasCommand: false,
+            hasControl: false,
+            hasOption: false,
+            highlighted: StatusItemController.highlightedItemKind(for: upcomingItem),
+            calendarKeyboardEnabled: false,
+            zoom: .month,
+            isRightToLeft: false
+        )
+        #expect(spaceDecision == .passToMenu)
+        let spaceResult = StatusItemController.dispatchTrackingDecision(
+            spaceDecision,
+            event: spaceKey,
+            highlightedItem: upcomingItem,
+            sendToCalendar: { _ in Issue.record("Did not expect sendToCalendar") }
+        )
+        #expect(spaceResult === spaceKey)
+        #expect(openedEvents.count == 2)
+
+        // Return on a divider item passes through and never opens an event.
+        let dividerReturn = try keyEvent("\r", keyCode: 36)
+        let dividerDecision = MenuKeyRouting.decide(
+            keyCode: 36,
+            characters: "\r",
+            hasCommand: false,
+            hasControl: false,
+            hasOption: false,
+            highlighted: StatusItemController.highlightedItemKind(for: dividerItem),
+            calendarKeyboardEnabled: true,
+            zoom: .month,
+            isRightToLeft: false
+        )
+        #expect(dividerDecision == .passToMenu)
+        let dividerResult = StatusItemController.dispatchTrackingDecision(
+            dividerDecision,
+            event: dividerReturn,
+            highlightedItem: dividerItem,
+            sendToCalendar: { _ in Issue.record("Did not expect sendToCalendar") }
+        )
+        #expect(dividerResult === dividerReturn)
+        #expect(openedEvents.count == 2)
     }
 }
 
