@@ -1,6 +1,43 @@
 import AppKit
 import Foundation
 
+/// Measured AppKit chrome heights for standard menu items and separators, used to compute
+/// fitted agenda layouts off-menu in a single pass before mutating the live `NSMenu`.
+@MainActor
+struct MenuHeightMetrics {
+    let standardItemHeight: CGFloat
+    let separatorHeight: CGFloat
+
+    static func measure() -> MenuHeightMetrics {
+        let scratch = NSMenu()
+        scratch.autoenablesItems = false
+        let empty = scratch.size.height
+        scratch.addItem(NSMenuItem(title: "M", action: nil, keyEquivalent: ""))
+        let withItem = scratch.size.height
+        scratch.addItem(.separator())
+        let withSeparator = scratch.size.height
+        return MenuHeightMetrics(
+            standardItemHeight: max(withItem - empty, 1),
+            separatorHeight: max(withSeparator - withItem, 1)
+        )
+    }
+
+    func unhiddenHeight(of item: NSMenuItem) -> CGFloat {
+        if let view = item.view {
+            return view.frame.height > 0 ? view.frame.height : view.fittingSize.height
+        }
+        return item.isSeparatorItem ? separatorHeight : standardItemHeight
+    }
+
+    func height(of item: NSMenuItem) -> CGFloat {
+        item.isHidden ? 0 : unhiddenHeight(of: item)
+    }
+
+    func height(of items: [NSMenuItem]) -> CGFloat {
+        items.reduce(0) { $0 + height(of: $1) }
+    }
+}
+
 /// Owns the dynamic agenda menu items, lazily expanded disclosure rows, and menu-highlight state
 /// for one status-menu session.
 @MainActor
@@ -92,10 +129,127 @@ final class MenuAgendaSession {
                 shown = content.items(limit)
                 insert(shown, after: disclosureItem, in: menu)
             }
+            if !shown.isEmpty, !fits() {
+                remove(shown, from: menu)
+                shown = []
+            }
         }
         guard !shown.isEmpty else { return }
         expandedDisclosureItems[key] = shown
         eventItems.append(contentsOf: shown)
+    }
+
+    /// Off-menu height-budgeted variant of `toggleDisclosure`: computes the fitting row count from
+    /// `metrics` against `maxHeight` before touching `menu`, so the live menu receives at most one
+    /// insertion, with a post-condition check against real `menu.size.height`.
+    func toggleDisclosure(
+        after disclosureItem: NSMenuItem,
+        in menu: NSMenu,
+        isExpanded: Bool,
+        maxHeight: CGFloat?,
+        metrics: MenuHeightMetrics = .measure(),
+        rows: () -> DayEventMenuItems.DisclosureRows
+    ) {
+        let key = ObjectIdentifier(disclosureItem)
+        guard isExpanded else {
+            expandedDisclosureItems[key]?.forEach { $0.isHidden = true }
+            return
+        }
+        if let existing = expandedDisclosureItems[key] {
+            if let maxHeight {
+                let addedHeight = existing.filter(\.isHidden).reduce(0) { $0 + metrics.unhiddenHeight(of: $1) }
+                if menu.size.height + addedHeight <= maxHeight {
+                    existing.forEach { $0.isHidden = false }
+                    if menu.size.height <= maxHeight { return }
+                }
+                removeExpanded(key, from: menu)
+            } else {
+                existing.forEach { $0.isHidden = false }
+                return
+            }
+        }
+        let content = rows()
+        guard menu.index(of: disclosureItem) >= 0 else { return }
+
+        var chosen: [NSMenuItem]
+        if let maxHeight {
+            let remaining = maxHeight - menu.size.height
+            let all = content.allItems
+            guard !all.isEmpty else { return }
+            let chosenLimit: Int
+            if metrics.height(of: all) <= remaining {
+                chosen = all
+                chosenLimit = content.count
+            } else {
+                let limit = DayAgendaLogic.largestFittingCount(upTo: max(content.count - 1, 0)) { candidate in
+                    metrics.height(of: content.items(candidate)) <= remaining
+                }
+                let candidate = content.items(limit)
+                if metrics.height(of: candidate) <= remaining {
+                    chosen = candidate
+                    chosenLimit = limit
+                } else {
+                    return
+                }
+            }
+            guard !chosen.isEmpty else { return }
+            insert(chosen, after: disclosureItem, in: menu)
+            if menu.size.height > maxHeight {
+                remove(chosen, from: menu)
+                chosen = []
+                if chosenLimit > 0 {
+                    let fallbackStart = max(0, min(content.count - 1, chosenLimit - 1))
+                    for candidate in stride(from: fallbackStart, through: 0, by: -1) {
+                        let items = content.items(candidate)
+                        guard !items.isEmpty else { break }
+                        insert(items, after: disclosureItem, in: menu)
+                        if menu.size.height <= maxHeight {
+                            chosen = items
+                            break
+                        }
+                        remove(items, from: menu)
+                    }
+                }
+            }
+        } else {
+            chosen = content.allItems
+            guard !chosen.isEmpty else { return }
+            insert(chosen, after: disclosureItem, in: menu)
+        }
+
+        guard !chosen.isEmpty else { return }
+        expandedDisclosureItems[key] = chosen
+        eventItems.append(contentsOf: chosen)
+    }
+
+    /// Emergency post-condition trim dropping trailing visible agenda items before `separator`
+    /// while `menu.size.height > maxHeight`; never removes `separator` or footer items.
+    func trimTrailingItems(in menu: NSMenu, before separator: NSMenuItem, whileExceeding maxHeight: CGFloat) {
+        while menu.size.height > maxHeight {
+            let sepIdx = menu.index(of: separator)
+            guard sepIdx > 0 else { break }
+            let trackedIDs = Set(eventItems.map(ObjectIdentifier.init))
+            guard let victim = menu.items[..<sepIdx].last(where: {
+                !$0.isHidden && trackedIDs.contains(ObjectIdentifier($0))
+            }) else { break }
+            if let current = highlightedPillView, victim.view === current {
+                clearHighlight()
+            }
+            menu.removeItem(victim)
+            eventItems.removeAll { $0 === victim }
+            for key in Array(expandedDisclosureItems.keys) {
+                guard var items = expandedDisclosureItems[key] else { continue }
+                items.removeAll { $0 === victim }
+                if items.isEmpty {
+                    expandedDisclosureItems.removeValue(forKey: key)
+                } else {
+                    expandedDisclosureItems[key] = items
+                }
+            }
+        }
+        if !eventItems.contains(where: { $0.menu === menu && !$0.isHidden }) {
+            separator.isHidden = true
+        }
     }
 
     private func insert(_ items: [NSMenuItem], after disclosureItem: NSMenuItem, in menu: NSMenu) {

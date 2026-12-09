@@ -391,4 +391,80 @@ import Testing
         #expect(!session.isEarlierExpanded(for: today))
         #expect(session.earlierExpandedDay == nil)
     }
+
+    @Test func overflowingDisclosureWithZeroRoomInsertsNothingInsteadOfLeakingOverflowItem() {
+        for count in [10, 1] {
+            let (menu, separator, footer) = makeMenu()
+            let session = MenuAgendaSession()
+            let earlier = NSMenuItem(title: "\(count) earlier events", action: nil, keyEquivalent: "")
+            session.replace(with: [earlier], in: menu, before: separator)
+            let baselineCount = visibleCount(menu)
+            // Zero room left: even the single "Past more" overflow item exceeds the limit.
+            let fits = { self.visibleCount(menu) <= baselineCount }
+
+            session.toggleDisclosure(after: earlier, in: menu, isExpanded: true, fits: fits) {
+                overflowingRows(count, prefix: "Past")
+            }
+
+            #expect(session.expandedDisclosureItems[ObjectIdentifier(earlier)] == nil)
+            #expect(session.eventItems == [earlier])
+            #expect(visibleCount(menu) == baselineCount)
+            #expect(!menu.items.contains { $0.title == "Past more" })
+            #expect(menu.items.last === footer)
+        }
+    }
+
+    @Test func maxHeightToggleDisclosureRespectsTightAndZeroRoomBudgetsAndRefitsCachedRows() {
+        let metrics = MenuHeightMetrics.measure()
+
+        for count in [10, 1] {
+            let (menu, separator, footer) = makeMenu()
+            let session = MenuAgendaSession()
+            let earlier = NSMenuItem(title: "\(count) earlier events", action: nil, keyEquivalent: "")
+            session.replace(with: [earlier], in: menu, before: separator)
+            let baseHeight = menu.size.height
+
+            // Less than 1 standard row spare: must insert nothing and keep menu within budget.
+            let tightBudget = baseHeight + metrics.standardItemHeight - 4
+            session.toggleDisclosure(after: earlier, in: menu, isExpanded: true, maxHeight: tightBudget, metrics: metrics) {
+                overflowingRows(count, prefix: "Past")
+            }
+            #expect(menu.size.height <= tightBudget)
+            #expect(session.expandedDisclosureItems[ObjectIdentifier(earlier)] == nil)
+            #expect(session.eventItems == [earlier])
+            #expect(menu.items.last === footer)
+        }
+
+        // With room for 3 rows, expands to fit and later refits if another disclosure consumes room.
+        let (menu, separator, footer) = makeMenu()
+        let session = MenuAgendaSession()
+        let earlier = NSMenuItem(title: "10 earlier events", action: nil, keyEquivalent: "")
+        let upcoming = NSMenuItem(title: "Upcoming", action: nil, keyEquivalent: "")
+        session.replace(with: [earlier, upcoming], in: menu, before: separator)
+        let maxHeight = menu.size.height + metrics.standardItemHeight * 4
+
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: true, maxHeight: maxHeight, metrics: metrics) {
+            overflowingRows(10, prefix: "Past")
+        }
+        let firstFit = session.expandedDisclosureItems[ObjectIdentifier(earlier)] ?? []
+        #expect(firstFit.map(\.title) == ["Past more", "Past 7", "Past 8", "Past 9"])
+        #expect(menu.size.height <= maxHeight)
+
+        // Collapse earlier, expand Upcoming taking 3 rows, then re-expand earlier into remaining 1 row.
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: false, maxHeight: maxHeight, metrics: metrics) {
+            overflowingRows(10, prefix: "Past")
+        }
+        session.toggleDisclosure(after: upcoming, in: menu, isExpanded: true, maxHeight: maxHeight, metrics: metrics) {
+            rows((0..<3).map { NSMenuItem(title: "Next \($0)", action: nil, keyEquivalent: "") })
+        }
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcoming)]?.count == 3)
+
+        session.toggleDisclosure(after: earlier, in: menu, isExpanded: true, maxHeight: maxHeight, metrics: metrics) {
+            overflowingRows(10, prefix: "Past")
+        }
+        #expect(menu.size.height <= maxHeight)
+        #expect(firstFit.allSatisfy { $0.menu == nil })
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(earlier)]?.map(\.title) == ["Past more"])
+        #expect(menu.items.last === footer)
+    }
 }

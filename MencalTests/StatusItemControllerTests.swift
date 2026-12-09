@@ -473,7 +473,7 @@ import Testing
         let oneUpcomingHeight = menu.size.height
         #expect(oneUpcomingHeight < fullExpandedHeight)
 
-        let expandedTightAvailable = oneUpcomingHeight + 24 + 2
+        let expandedTightAvailable = oneUpcomingHeight + StatusItemController.screenMargin + 2
         StatusItemController.fitEventItems(
             parts: expandedParts,
             in: menu,
@@ -481,7 +481,7 @@ import Testing
             session: session,
             availableHeight: expandedTightAvailable
         )
-        #expect(menu.size.height <= expandedTightAvailable - 24)
+        #expect(menu.size.height <= expandedTightAvailable - StatusItemController.screenMargin)
         #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today One" })
         #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today Two" })
         #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today Three" })
@@ -498,7 +498,7 @@ import Testing
         let withoutUpcomingHeight = menu.size.height
         #expect(withoutUpcomingHeight < withCollapsedHeight)
 
-        let collapsedTightAvailable = withoutUpcomingHeight + 24 + 2
+        let collapsedTightAvailable = withoutUpcomingHeight + StatusItemController.screenMargin + 2
         StatusItemController.fitEventItems(
             parts: collapsedParts,
             in: menu,
@@ -506,7 +506,7 @@ import Testing
             session: session,
             availableHeight: collapsedTightAvailable
         )
-        #expect(menu.size.height <= collapsedTightAvailable - 24)
+        #expect(menu.size.height <= collapsedTightAvailable - StatusItemController.screenMargin)
         if let upcomingDisclosure = collapsedParts.upcomingDisclosure {
             #expect(!menu.items.contains { $0 === upcomingDisclosure })
         }
@@ -519,7 +519,7 @@ import Testing
         let oneTodayWithOverflowHeight = menu.size.height
         #expect(oneTodayWithOverflowHeight < withoutUpcomingHeight)
 
-        let todayTrimAvailable = oneTodayWithOverflowHeight + 24 + 2
+        let todayTrimAvailable = oneTodayWithOverflowHeight + StatusItemController.screenMargin + 2
         StatusItemController.fitEventItems(
             parts: collapsedParts,
             in: menu,
@@ -527,7 +527,7 @@ import Testing
             session: session,
             availableHeight: todayTrimAvailable
         )
-        #expect(menu.size.height <= todayTrimAvailable - 24)
+        #expect(menu.size.height <= todayTrimAvailable - StatusItemController.screenMargin)
         #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today One" })
         #expect(!menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today Three" })
         #expect(menu.items.contains { $0.submenu != nil })
@@ -566,7 +566,7 @@ import Testing
         )
         let session = MenuAgendaSession()
         var availableHeight: CGFloat = 0
-        let fits = { menu.size.height <= availableHeight - 24 }
+        let fits = { menu.size.height <= availableHeight - StatusItemController.screenMargin }
         let dummySelector = NSSelectorFromString("description")
         let parts = try #require(DayEventMenuItems.parts(
             for: selection,
@@ -582,12 +582,12 @@ import Testing
         ))
         StatusItemController.fitEventItems(parts: parts, in: menu, before: eventsEndSeparator, session: session, availableHeight: nil)
         // Room for about four event rows below what the collapsed menu needs.
-        availableHeight = menu.size.height + 24 + 170
+        availableHeight = menu.size.height + StatusItemController.screenMargin + 170
 
         let disclosure = try #require(parts.earlierDisclosure.first?.view as? MenuDisclosureItemView)
         _ = disclosure.accessibilityPerformPress()
 
-        #expect(menu.size.height <= availableHeight - 24)
+        #expect(menu.size.height <= availableHeight - StatusItemController.screenMargin)
         expectFooter(in: menu)
         let disclosureIndex = menu.index(of: try #require(parts.earlierDisclosure.first))
         let overflow = menu.items[disclosureIndex + 1]
@@ -647,7 +647,7 @@ import Testing
             return menu.size.height
         }()
         // Room for about four event rows below what the collapsed menu needs.
-        let availableHeight = collapsedHeight + 24 + 170
+        let availableHeight = collapsedHeight + StatusItemController.screenMargin + 170
 
         // Rebuilt twice, as when the minute tick moves an event into the earlier section.
         for now in [date(calendar, 2026, 11, 20, 14), date(calendar, 2026, 11, 20, 16, 30)] {
@@ -658,7 +658,7 @@ import Testing
             let disclosureItem = try #require(parts.earlierDisclosure.first)
             let disclosure = try #require(disclosureItem.view as? MenuDisclosureItemView)
             #expect(disclosure.isExpanded)
-            #expect(menu.size.height <= availableHeight - 24)
+            #expect(menu.size.height <= availableHeight - StatusItemController.screenMargin)
             expectFooter(in: menu)
             let expanded = try #require(session.expandedDisclosureItems[ObjectIdentifier(disclosureItem)])
             let disclosureIndex = menu.index(of: disclosureItem)
@@ -844,6 +844,152 @@ import Testing
             availableHeight: nil
         )
         #expect(menu.size.width == calendarWidth)
+    }
+
+    @Test(arguments: [20, 1])
+    func interactiveEarlierExpandWithLessThanOneRowSpareNeverExceedsBudget(pastCount: Int) throws {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let calendarItem = NSMenuItem()
+        calendarItem.view = NSView(frame: NSRect(x: 0, y: 0, width: 294, height: 240))
+        let eventsEndSeparator = NSMenuItem.separator()
+        let target = Target()
+        StatusItemController.addFixedItems(
+            to: menu,
+            calendarItem: calendarItem,
+            eventsEndSeparator: eventsEndSeparator,
+            openItem: NSMenuItem(),
+            target: target
+        )
+
+        let calendar = gregorian("Europe/London")
+        let today = date(calendar, 2026, 11, 20)
+        var dayEvents = DayEvents()
+        for slot in 0..<pastCount {
+            let start = date(calendar, 2026, 11, 20, 6, 0).addingTimeInterval(TimeInterval(slot * 15 * 60))
+            dayEvents.append(event(start, start.addingTimeInterval(15 * 60), title: "Past \(slot)"), cap: EventLayout.maxEventsPerDay)
+        }
+        dayEvents.append(
+            event(date(calendar, 2026, 11, 20, 15), date(calendar, 2026, 11, 20, 16), title: "Later"),
+            cap: EventLayout.maxEventsPerDay
+        )
+        let selection = DaySelection(
+            day: today, today: today, now: date(calendar, 2026, 11, 20, 14), calendar: calendar,
+            events: dayEvents, width: 294
+        )
+        let session = MenuAgendaSession()
+        var availableHeight: CGFloat = 0
+        let dummySelector = NSSelectorFromString("description")
+        let parts = try #require(DayEventMenuItems.parts(
+            for: selection,
+            fitter: TextFitter(menuWidth: 294),
+            bars: BarImages(),
+            calendarApp: .appleCalendar,
+            target: target,
+            openEvent: dummySelector,
+            openCalendar: dummySelector,
+            onToggleEarlier: { disclosureItem, isExpanded, rows in
+                session.toggleDisclosure(
+                    after: disclosureItem,
+                    in: menu,
+                    isExpanded: isExpanded,
+                    maxHeight: availableHeight - StatusItemController.screenMargin,
+                    rows: rows
+                )
+            }
+        ))
+        StatusItemController.fitEventItems(parts: parts, in: menu, before: eventsEndSeparator, session: session, availableHeight: nil)
+        // Only 10 pt spare (< 1 standard row height): must not overflow with "N more earlier events".
+        availableHeight = menu.size.height + StatusItemController.screenMargin + 10
+
+        let disclosure = try #require(parts.earlierDisclosure.first?.view as? MenuDisclosureItemView)
+        _ = disclosure.accessibilityPerformPress()
+
+        #expect(menu.size.height <= availableHeight - StatusItemController.screenMargin)
+        expectFooter(in: menu)
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(try #require(parts.earlierDisclosure.first))] == nil)
+    }
+
+    @Test func rememberedEarlierExpandWithTightBudgetReservesSpaceWithoutOverflowingFooter() throws {
+        let calendarWidth = MonthGrid.width(showWeekNumbers: false) + CalendarMenuView.horizontalPadding * 2
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let calendarItem = NSMenuItem()
+        let calendarView = NSView(frame: NSRect(x: 0, y: 0, width: calendarWidth, height: 240))
+        calendarView.autoresizingMask = [.width]
+        calendarItem.view = calendarView
+        let eventsEndSeparator = NSMenuItem.separator()
+        let target = Target()
+        StatusItemController.addFixedItems(
+            to: menu,
+            calendarItem: calendarItem,
+            eventsEndSeparator: eventsEndSeparator,
+            openItem: NSMenuItem(),
+            target: target
+        )
+
+        let calendar = gregorian("Europe/London")
+        let today = date(calendar, 2026, 11, 20)
+        var dayEvents = DayEvents()
+        for slot in 0..<20 {
+            let start = date(calendar, 2026, 11, 20, 6, 0).addingTimeInterval(TimeInterval(slot * 15 * 60))
+            dayEvents.append(event(start, start.addingTimeInterval(15 * 60), title: "Past \(slot)"), cap: EventLayout.maxEventsPerDay)
+        }
+        dayEvents.append(
+            event(date(calendar, 2026, 11, 20, 15), date(calendar, 2026, 11, 20, 16), title: "Later 1"),
+            cap: EventLayout.maxEventsPerDay
+        )
+        dayEvents.append(
+            event(date(calendar, 2026, 11, 20, 16), date(calendar, 2026, 11, 20, 17), title: "Later 2"),
+            cap: EventLayout.maxEventsPerDay
+        )
+        let session = MenuAgendaSession()
+        let dummySelector = NSSelectorFromString("description")
+
+        func buildParts(now: Date) throws -> DayEventMenuItems.Parts {
+            let selection = DaySelection(
+                day: today, today: today, now: now, calendar: calendar, events: dayEvents, width: calendarWidth
+            )
+            return try #require(DayEventMenuItems.parts(
+                for: selection,
+                isEarlierExpanded: true,
+                fitter: TextFitter(menuWidth: calendarWidth),
+                bars: BarImages(),
+                calendarApp: .appleCalendar,
+                target: target,
+                openEvent: dummySelector,
+                openCalendar: dummySelector
+            ))
+        }
+
+        // 1. With trimmable Today rows and only 10 pt spare over collapsed height, fitSections
+        //    reserves space by trimming a Today row so "N more earlier events" fits cleanly.
+        let upcomingParts = try buildParts(now: date(calendar, 2026, 11, 20, 14))
+        session.replace(with: upcomingParts.items(limit: DayEventMenuItems.maxShownEvents), in: menu, before: eventsEndSeparator)
+        let tightWithUpcoming = menu.size.height + StatusItemController.screenMargin + 10
+
+        StatusItemController.fitEventItems(
+            parts: upcomingParts, in: menu, before: eventsEndSeparator, session: session, availableHeight: tightWithUpcoming
+        )
+        #expect(menu.size.height <= tightWithUpcoming - StatusItemController.screenMargin)
+        #expect(menu.size.width == calendarWidth)
+        expectFooter(in: menu)
+        let upcomingEarlierItem = try #require(upcomingParts.earlierDisclosure.first)
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcomingEarlierItem)]?.first?.submenu != nil)
+
+        // 2. When no trimmable rows exist (all events finished), must not insert "N more earlier events" past budget.
+        let pastOnlyParts = try buildParts(now: date(calendar, 2026, 11, 20, 18))
+        session.replace(with: pastOnlyParts.items(limit: DayEventMenuItems.maxShownEvents), in: menu, before: eventsEndSeparator)
+        let tightPastOnly = menu.size.height + StatusItemController.screenMargin + 10
+
+        StatusItemController.fitEventItems(
+            parts: pastOnlyParts, in: menu, before: eventsEndSeparator, session: session, availableHeight: tightPastOnly
+        )
+        #expect(menu.size.height <= tightPastOnly - StatusItemController.screenMargin)
+        #expect(menu.size.width == calendarWidth)
+        expectFooter(in: menu)
+        let pastOnlyEarlierItem = try #require(pastOnlyParts.earlierDisclosure.first)
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(pastOnlyEarlierItem)] == nil)
     }
 }
 

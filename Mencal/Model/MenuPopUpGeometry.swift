@@ -166,4 +166,36 @@ nonisolated enum MenuPopUpGeometry {
         let x = max(visibleFrame.minX + margin, visibleFrame.maxX - margin - max(menuWidth, 0))
         return CGPoint(x: x, y: visibleFrame.maxY)
     }
+
+    /// Available vertical height below the status bar (or inside `visibleFrame` for a fallback
+    /// pop-up) so height fitting never overestimates room in full-screen Spaces or with an
+    /// auto-hidden menu bar where `visibleFrame.maxY == screenFrame.maxY`.
+    static func availableMenuHeight(
+        screenFrame: CGRect,
+        visibleFrame: CGRect,
+        anchorWindowMinY: CGFloat?,
+        statusBarThickness: CGFloat,
+        isOpeningFallbackPopUp: Bool
+    ) -> CGFloat {
+        guard !screenFrame.isNull, !screenFrame.isEmpty,
+              !visibleFrame.isNull, !visibleFrame.isEmpty,
+              screenFrame.minY.isFinite, screenFrame.maxY.isFinite,
+              visibleFrame.minY.isFinite, visibleFrame.maxY.isFinite,
+              visibleFrame.height.isFinite
+        else { return 0 }
+
+        if isOpeningFallbackPopUp {
+            return max(0, visibleFrame.height)
+        }
+
+        let barThickness = statusBarThickness.isFinite ? max(statusBarThickness, 0) : 0
+        var topY = min(visibleFrame.maxY, screenFrame.maxY - barThickness)
+        if let anchorWindowMinY,
+           anchorWindowMinY.isFinite,
+           anchorWindowMinY > visibleFrame.minY,
+           anchorWindowMinY <= screenFrame.maxY {
+            topY = min(topY, anchorWindowMinY)
+        }
+        return max(0, topY - visibleFrame.minY)
+    }
 }

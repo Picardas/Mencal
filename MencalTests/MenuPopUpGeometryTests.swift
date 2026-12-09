@@ -288,4 +288,82 @@ import Testing
             #expect((rtlOverflow.minX + rtlPos.maxX) + pullDownOffset - menuWidth == rtlOverflow.minX)
         }
     }
+
+    @Test func availableMenuHeightAccountsForFullScreenHiddenBarDockAndFallback() {
+        // Normal desktop on a 14" notched MacBook Pro: visibleFrame excludes the 33 pt bar.
+        let laptopFrame = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        let laptopDesktopVisible = CGRect(x: 0, y: 0, width: 1470, height: 923)
+        #expect(MenuPopUpGeometry.availableMenuHeight(
+            screenFrame: laptopFrame,
+            visibleFrame: laptopDesktopVisible,
+            anchorWindowMinY: 923,
+            statusBarThickness: 22,
+            isOpeningFallbackPopUp: false
+        ) == 923)
+
+        // Full-Screen Space or auto-hidden menu bar: visibleFrame equals full frame, yet the
+        // revealed status bar anchors the menu at y = 923 -> available height is 923, not 956.
+        #expect(MenuPopUpGeometry.availableMenuHeight(
+            screenFrame: laptopFrame,
+            visibleFrame: laptopFrame,
+            anchorWindowMinY: 923,
+            statusBarThickness: 22,
+            isOpeningFallbackPopUp: false
+        ) == 923)
+
+        // Full-Screen Space when anchorWindowMinY is nil or degenerate (0): falls back to bar thickness.
+        #expect(MenuPopUpGeometry.availableMenuHeight(
+            screenFrame: laptopFrame,
+            visibleFrame: laptopFrame,
+            anchorWindowMinY: nil,
+            statusBarThickness: 22,
+            isOpeningFallbackPopUp: false
+        ) == 934)
+        #expect(MenuPopUpGeometry.availableMenuHeight(
+            screenFrame: laptopFrame,
+            visibleFrame: laptopFrame,
+            anchorWindowMinY: 0,
+            statusBarThickness: 22,
+            isOpeningFallbackPopUp: false
+        ) == 934)
+
+        // Visible bottom Dock (70 pt): subtracts Dock from bottom as well.
+        let dockedVisible = CGRect(x: 0, y: 70, width: 1470, height: 853)
+        #expect(MenuPopUpGeometry.availableMenuHeight(
+            screenFrame: laptopFrame,
+            visibleFrame: dockedVisible,
+            anchorWindowMinY: 923,
+            statusBarThickness: 22,
+            isOpeningFallbackPopUp: false
+        ) == 853)
+
+        // Multi-display negative-Y coordinates.
+        let lowerFrame = CGRect(x: 0, y: -1080, width: 1920, height: 1080)
+        let lowerVisible = CGRect(x: 0, y: -1020, width: 1920, height: 1020)
+        #expect(MenuPopUpGeometry.availableMenuHeight(
+            screenFrame: lowerFrame,
+            visibleFrame: lowerVisible,
+            anchorWindowMinY: -24,
+            statusBarThickness: 22,
+            isOpeningFallbackPopUp: false
+        ) == 996)
+
+        // Fallback popup uses visibleFrame.height even when an anchor minY is passed.
+        #expect(MenuPopUpGeometry.availableMenuHeight(
+            screenFrame: laptopFrame,
+            visibleFrame: dockedVisible,
+            anchorWindowMinY: 923,
+            statusBarThickness: 22,
+            isOpeningFallbackPopUp: true
+        ) == 853)
+
+        // Degenerate rects return 0.
+        #expect(MenuPopUpGeometry.availableMenuHeight(
+            screenFrame: .null,
+            visibleFrame: laptopFrame,
+            anchorWindowMinY: 923,
+            statusBarThickness: 22,
+            isOpeningFallbackPopUp: false
+        ) == 0)
+    }
 }

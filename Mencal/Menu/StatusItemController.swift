@@ -34,6 +34,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private var openingApp: CalendarApp?
     private var keyBridge: CalendarKeyBridge?
     private var opening = MenuOpeningState()
+    private var openingScreen: NSScreen?
+    private var lastFittedAvailableHeight: CGFloat?
+    private var heightMetrics: MenuHeightMetrics?
     /// Suppresses intermediate event-item rebuilds during the calendar view's initial layout pass.
     private var isPreparing = false
     private var stages = OpeningStages()
@@ -61,7 +64,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     private static let log = Logger(category: "StatusItemController")
     private static let signposter = OSSignposter(subsystem: "com.picardas.Mencal", category: "Opening")
-    private static let screenMargin: CGFloat = 24
+    static let screenMargin: CGFloat = 36
     /// Carbon `kEventHotKeyPressed` subtype delivered on `.systemDefined` events.
     private static let systemDefinedHotKeySubtype: Int16 = 6
 
@@ -190,7 +193,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
               let targetScreen = screen ?? buttonWindow.screen
         else { return .zero }
 
+        openingScreen = targetScreen
+        if calendarItem.view != nil, currentAvailableHeight != lastFittedAvailableHeight {
+            fitEventItems()
+        }
+
         let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        guard targetScreen.frame.intersects(anchor) else { return .zero }
         let fallbackWidth = MonthGrid.width(
             showWeekNumbers: defaults.bool(forKey: PrefKey.showWeekNumbers)
         ) + CalendarMenuView.horizontalPadding * 2
@@ -219,13 +228,16 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         stages.mark(.willOpenBegan, at: began)
         let interval = Self.signposter.beginInterval("menuWillOpen", id: signpostID)
 
-        // Before anything else, so the 16pt corner, gray highlight, and corner alignment apply before the first frame.
+        // Before anything else, so the 16pt corner and gray highlight apply before the first frame.
         time(.glassCorner) { MenuGlassCorner.apply(defaults: defaults) }
         time(.grayHighlight) { MenuGrayHighlight.apply(to: menu, defaults: defaults) }
-        applyStatusBarCornerAlignment(to: menu)
         let effects = opening.willOpen()
         time(.store) { store.menuWillOpen() }
         apply(effects)
+        if calendarItem.view != nil, currentAvailableHeight != lastFittedAvailableHeight {
+            fitEventItems()
+        }
+        applyStatusBarCornerAlignment(to: menu)
         syncMinuteTicks()
         installMenuMonitors()
 
@@ -336,6 +348,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         time(.eventItems) {
             textFitter = nil
             barImages = nil
+            heightMetrics = nil
             fitEventItems()
         }
 
@@ -353,6 +366,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func clearPreparedOpening() {
         calendarItem.view = nil
         keyBridge = nil
+        openingScreen = nil
+        lastFittedAvailableHeight = nil
+        heightMetrics = nil
     }
 
     private func apply(_ effects: [MenuOpeningState.Effect]) {
@@ -362,6 +378,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 prepareCalendar()
             case .discardView:
                 clearPreparedOpening()
+                selection = nil
+                textFitter = nil
+                barImages = nil
+                openingApp = nil
+                agendaSession.clear(in: menu, before: eventsEndSeparator)
             case .releaseOpening:
                 clearPreparedOpening()
                 selection = nil
@@ -387,23 +408,33 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         fitEventItems()
     }
 
+    private func resolvedHeightMetrics() -> MenuHeightMetrics {
+        if let heightMetrics { return heightMetrics }
+        let measured = MenuHeightMetrics.measure()
+        heightMetrics = measured
+        return measured
+    }
+
     private func fitEventItems() {
         guard let selection, let parts = eventParts(for: selection) else {
             return replaceEventItems(with: [])
         }
-        let availableHeight = calendarItem.view != nil ? screen?.visibleFrame.height : nil
+        let availableHeight = currentAvailableHeight
+        lastFittedAvailableHeight = availableHeight
         Self.fitEventItems(
             parts: parts,
             in: menu,
             before: eventsEndSeparator,
             session: agendaSession,
-            availableHeight: availableHeight
+            availableHeight: availableHeight,
+            metrics: resolvedHeightMetrics()
         )
     }
 
     /// Inserts the selected day's agenda items before `separator` and trims upcoming lookahead
     /// rows, then the collapsed upcoming disclosure, then selected-day rows to fit `availableHeight`.
-    /// A remembered expanded earlier section then gets the room that's left.
+    /// A remembered expanded earlier section then gets the room that's left (with one row's budget
+    /// reserved beforehand so its overflow item doesn't push the footer off screen).
     static func fitEventItems(
         parts: DayEventMenuItems.Parts,
         in menu: NSMenu,
@@ -411,16 +442,50 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         session: MenuAgendaSession,
         availableHeight: CGFloat?
     ) {
-        fitSections(parts: parts, in: menu, before: separator, session: session, availableHeight: availableHeight)
+        fitEventItems(
+            parts: parts,
+            in: menu,
+            before: separator,
+            session: session,
+            availableHeight: availableHeight,
+            metrics: .measure()
+        )
+    }
+
+    static func fitEventItems(
+        parts: DayEventMenuItems.Parts,
+        in menu: NSMenu,
+        before separator: NSMenuItem,
+        session: MenuAgendaSession,
+        availableHeight: CGFloat?,
+        metrics: MenuHeightMetrics
+    ) {
+        let maxHeight = availableHeight.map { $0 - screenMargin }
+        let reserveForEarlier: CGFloat = (parts.isEarlierExpanded && parts.earlierRows != nil)
+            ? metrics.standardItemHeight
+            : 0
+        fitSections(
+            parts: parts,
+            in: menu,
+            before: separator,
+            session: session,
+            maxHeight: maxHeight.map { $0 - reserveForEarlier },
+            hardMaxHeight: maxHeight,
+            metrics: metrics
+        )
         guard parts.isEarlierExpanded,
               let disclosure = parts.earlierDisclosure.first,
               let earlierRows = parts.earlierRows,
               menu.index(of: disclosure) >= 0
         else { return }
-        let fits: (() -> Bool)? = availableHeight.map { height in
-            { menu.size.height <= height - screenMargin }
-        }
-        session.toggleDisclosure(after: disclosure, in: menu, isExpanded: true, fits: fits, rows: earlierRows)
+        session.toggleDisclosure(
+            after: disclosure,
+            in: menu,
+            isExpanded: true,
+            maxHeight: maxHeight,
+            metrics: metrics,
+            rows: earlierRows
+        )
     }
 
     private static func fitSections(
@@ -428,69 +493,104 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         in menu: NSMenu,
         before separator: NSMenuItem,
         session: MenuAgendaSession,
-        availableHeight: CGFloat?
+        maxHeight: CGFloat?,
+        hardMaxHeight: CGFloat?,
+        metrics: MenuHeightMetrics
     ) {
         let start = parts.rowsAreEvents ? parts.rows.count : 0
         var upcomingRowsLimit = parts.totalUpcomingGroupRows
-        session.replace(
-            with: parts.items(limit: DayEventMenuItems.maxShownEvents, maxUpcomingRows: upcomingRowsLimit),
-            in: menu,
-            before: separator
-        )
+        var includeUpcoming = true
 
-        func syncExpandedUpcoming() {
-            guard parts.isUpcomingExpanded, let upcomingDisclosure = parts.upcomingDisclosure else { return }
+        guard let targetMax = maxHeight else {
+            session.replace(
+                with: parts.items(limit: DayEventMenuItems.maxShownEvents, maxUpcomingRows: upcomingRowsLimit),
+                in: menu,
+                before: separator
+            )
+            if parts.isUpcomingExpanded, let upcomingDisclosure = parts.upcomingDisclosure {
+                let visible = parts.visibleUpcomingItems(maxRows: upcomingRowsLimit)
+                session.registerExpanded(visible, for: upcomingDisclosure)
+            }
+            return
+        }
+
+        let currentAgendaHeight = metrics.height(of: session.eventItems.filter { $0.menu === menu })
+            + (separator.isHidden ? 0 : metrics.separatorHeight)
+        let fixedHeight = menu.size.height - currentAgendaHeight
+
+        func predictedFits(_ items: [NSMenuItem]) -> Bool {
+            fixedHeight + metrics.height(of: items) + (items.isEmpty ? 0 : metrics.separatorHeight) <= targetMax
+        }
+
+        var todayLimit = DayEventMenuItems.maxShownEvents
+        var chosen = parts.items(limit: todayLimit, maxUpcomingRows: upcomingRowsLimit)
+
+        if !predictedFits(chosen) {
+            if parts.isUpcomingExpanded {
+                todayLimit = start
+                chosen = parts.items(limit: start, maxUpcomingRows: upcomingRowsLimit)
+                while upcomingRowsLimit > 0, !predictedFits(chosen) {
+                    upcomingRowsLimit -= 1
+                    chosen = parts.items(limit: start, maxUpcomingRows: upcomingRowsLimit)
+                }
+            } else {
+                todayLimit = start
+                includeUpcoming = false
+                chosen = parts.items(limit: start, includeUpcomingSection: false)
+            }
+
+            if start > 0, !predictedFits(chosen) {
+                upcomingRowsLimit = 0
+                includeUpcoming = false
+                todayLimit = DayEventMenuItems.fittingLimit(start: start) { candidate in
+                    predictedFits(parts.items(limit: candidate, maxUpcomingRows: 0, includeUpcomingSection: false))
+                }
+                chosen = parts.items(limit: todayLimit, maxUpcomingRows: 0, includeUpcomingSection: false)
+            }
+        }
+
+        session.replace(with: chosen, in: menu, before: separator)
+
+        let limitHeight = hardMaxHeight ?? targetMax
+        if menu.size.height > limitHeight {
+            Self.log.notice(
+                "Agenda height \(menu.size.height, privacy: .public) exceeded budget \(limitHeight, privacy: .public) for \(chosen.count, privacy: .public) items; trimming to fit"
+            )
+            if parts.isUpcomingExpanded, includeUpcoming {
+                while upcomingRowsLimit > 0, menu.size.height > limitHeight {
+                    upcomingRowsLimit -= 1
+                    chosen = parts.items(limit: todayLimit, maxUpcomingRows: upcomingRowsLimit)
+                    session.replace(with: chosen, in: menu, before: separator)
+                }
+            }
+            if includeUpcoming, (!parts.isUpcomingExpanded || upcomingRowsLimit > 0), menu.size.height > limitHeight {
+                includeUpcoming = false
+                upcomingRowsLimit = 0
+                chosen = parts.items(limit: todayLimit, maxUpcomingRows: 0, includeUpcomingSection: false)
+                session.replace(with: chosen, in: menu, before: separator)
+            }
+            if todayLimit > 0, start > 0, menu.size.height > limitHeight {
+                let fallbackStart = min(start, todayLimit) - 1
+                for candidate in stride(from: fallbackStart, through: 0, by: -1) {
+                    todayLimit = candidate
+                    chosen = parts.items(limit: candidate, maxUpcomingRows: 0, includeUpcomingSection: false)
+                    session.replace(with: chosen, in: menu, before: separator)
+                    if menu.size.height <= limitHeight { break }
+                }
+            }
+            if menu.size.height > limitHeight {
+                session.trimTrailingItems(in: menu, before: separator, whileExceeding: limitHeight)
+            }
+        }
+
+        if parts.isUpcomingExpanded,
+           includeUpcoming,
+           upcomingRowsLimit > 0,
+           let upcomingDisclosure = parts.upcomingDisclosure,
+           menu.index(of: upcomingDisclosure) >= 0 {
             let visible = parts.visibleUpcomingItems(maxRows: upcomingRowsLimit)
             session.registerExpanded(visible, for: upcomingDisclosure)
         }
-
-        guard let availableHeight else {
-            syncExpandedUpcoming()
-            return
-        }
-        let fits = { menu.size.height <= availableHeight - screenMargin }
-        guard !fits() else {
-            syncExpandedUpcoming()
-            return
-        }
-
-        if parts.isUpcomingExpanded {
-            // Trim trailing lookahead groups first before collapsing selected-day events.
-            while upcomingRowsLimit > 0, !fits() {
-                upcomingRowsLimit -= 1
-                session.replace(
-                    with: parts.items(limit: start, maxUpcomingRows: upcomingRowsLimit),
-                    in: menu,
-                    before: separator
-                )
-            }
-        } else {
-            // Hide collapsed "Upcoming · N this week" row before dropping Today's rows.
-            session.replace(
-                with: parts.items(limit: start, includeUpcomingSection: false),
-                in: menu,
-                before: separator
-            )
-        }
-
-        guard start > 0, !fits() else {
-            syncExpandedUpcoming()
-            return
-        }
-
-        let limit = DayEventMenuItems.fittingLimit(start: start) { candidate in
-            session.replace(
-                with: parts.items(limit: candidate, maxUpcomingRows: 0, includeUpcomingSection: false),
-                in: menu,
-                before: separator
-            )
-            return fits()
-        }
-        session.replace(
-            with: parts.items(limit: limit, maxUpcomingRows: 0, includeUpcomingSection: false),
-            in: menu,
-            before: separator
-        )
     }
 
     private func eventParts(for selection: DaySelection) -> DayEventMenuItems.Parts? {
@@ -524,7 +624,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                     after: disclosureItem,
                     in: self.menu,
                     isExpanded: isExpanded,
-                    fits: self.menuFits,
+                    maxHeight: self.maxMenuHeight,
+                    metrics: self.resolvedHeightMetrics(),
                     rows: rows
                 )
             },
@@ -535,21 +636,43 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                     after: disclosureItem,
                     in: self.menu,
                     isExpanded: isExpanded,
-                    fits: self.menuFits,
+                    maxHeight: self.maxMenuHeight,
+                    metrics: self.resolvedHeightMetrics(),
                     rows: rows
                 )
             }
         )
     }
 
-    /// Whether the menu still fits the screen with the footer visible; nil without a calendar view.
-    private var menuFits: (() -> Bool)? {
-        guard calendarItem.view != nil, let height = screen?.visibleFrame.height else { return nil }
-        let menu = menu
-        return { menu.size.height <= height - Self.screenMargin }
+    private var currentAvailableHeight: CGFloat? {
+        guard calendarItem.view != nil, let targetScreen = screen else { return nil }
+        let anchorWindowMinY: CGFloat?
+        if !isOpeningFallbackPopUp,
+           let buttonWindow = statusItem.button?.window,
+           buttonWindow.frame.height > 0,
+           buttonWindow.screen === targetScreen,
+           targetScreen.frame.intersects(buttonWindow.frame) {
+            anchorWindowMinY = buttonWindow.frame.minY
+        } else {
+            anchorWindowMinY = nil
+        }
+        return MenuPopUpGeometry.availableMenuHeight(
+            screenFrame: targetScreen.frame,
+            visibleFrame: targetScreen.visibleFrame,
+            anchorWindowMinY: anchorWindowMinY,
+            statusBarThickness: NSStatusBar.system.thickness,
+            isOpeningFallbackPopUp: isOpeningFallbackPopUp
+        )
+    }
+
+    private var maxMenuHeight: CGFloat? {
+        currentAvailableHeight.map { $0 - Self.screenMargin }
     }
 
     private func replaceEventItems(with items: [NSMenuItem]) {
+        if items.isEmpty {
+            lastFittedAvailableHeight = nil
+        }
         agendaSession.replace(with: items, in: menu, before: eventsEndSeparator)
     }
 
@@ -806,14 +929,21 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     // MARK: - Geometry
 
     private func applyStatusBarCornerAlignment(to menu: NSMenu) {
-        guard !isOpeningFallbackPopUp,
-              let button = statusItem.button,
+        guard !isOpeningFallbackPopUp else {
+            MenuCornerAlignment.apply(to: menu, positioningRect: nil, defaults: defaults)
+            return
+        }
+        guard let button = statusItem.button,
               let buttonWindow = button.window,
               buttonWindow.frame.height > 0,
-              let targetScreen = buttonWindow.screen
+              let targetScreen = openingScreen ?? buttonWindow.screen
         else { return }
 
         let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        guard targetScreen.frame.intersects(anchor) else {
+            MenuCornerAlignment.apply(to: menu, positioningRect: nil, defaults: defaults)
+            return
+        }
         let fallbackWidth = MonthGrid.width(
             showWeekNumbers: defaults.bool(forKey: PrefKey.showWeekNumbers)
         ) + CalendarMenuView.horizontalPadding * 2
@@ -829,7 +959,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     private var screen: NSScreen? {
-        statusItem.button?.window?.screen
+        if isOpeningFallbackPopUp {
+            return NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+        }
+        return openingScreen
+            ?? statusItem.button?.window?.screen
             ?? NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
             ?? NSScreen.main
     }
