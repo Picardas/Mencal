@@ -63,25 +63,56 @@ final class MenuAgendaSession {
         earlierExpandedDay == day
     }
 
-    /// Swaps the current `eventItems` in `menu` before `separator` with `items`, clearing any
-    /// tracked disclosure expansions and hiding `separator` when `items` is empty.
-    func replace(with items: [NSMenuItem], in menu: NSMenu, before separator: NSMenuItem) {
+    /// Swaps the current `eventItems` in `menu` before `separator` (or `anchor` when `separator`
+    /// is detached) with `items`, clearing any tracked disclosure expansions. Removes `separator`
+    /// from `menu` when `items` is empty rather than hiding it, because toggling `isHidden` on an
+    /// already-open `NSMenu` can mis-lay out trailing items on macOS 27.
+    func replace(
+        with items: [NSMenuItem],
+        in menu: NSMenu,
+        before anchor: NSMenuItem,
+        separator: NSMenuItem
+    ) {
         if let current = highlightedPillView, !items.contains(where: { $0.view === current }) {
             clearHighlight()
         }
         expandedDisclosureItems.removeAll()
-        for item in eventItems where item.menu === menu {
+        Self.swapItems(eventItems, with: items, in: menu, before: anchor, separator: separator)
+        eventItems = items
+    }
+
+    static func swapItems(
+        _ old: [NSMenuItem],
+        with new: [NSMenuItem],
+        in menu: NSMenu,
+        before anchor: NSMenuItem,
+        separator: NSMenuItem
+    ) {
+        for item in old where item.menu === menu {
             menu.removeItem(item)
         }
-        var index = menu.index(of: separator)
-        if index >= 0 {
-            for item in items {
-                menu.insertItem(item, at: index)
-                index += 1
+        if new.isEmpty {
+            if separator.menu === menu {
+                menu.removeItem(separator)
+            }
+        } else if separator.menu === menu {
+            var index = menu.index(of: separator)
+            if index >= 0 {
+                for item in new {
+                    menu.insertItem(item, at: index)
+                    index += 1
+                }
+            }
+        } else {
+            var index = menu.index(of: anchor)
+            if index >= 0 {
+                for item in new {
+                    menu.insertItem(item, at: index)
+                    index += 1
+                }
+                menu.insertItem(separator, at: index)
             }
         }
-        separator.isHidden = items.isEmpty
-        eventItems = items
     }
 
     /// Registers already-inserted items as the expanded payload for `disclosureItem`.
@@ -102,11 +133,17 @@ final class MenuAgendaSession {
     ) {
         let key = ObjectIdentifier(disclosureItem)
         guard isExpanded else {
-            expandedDisclosureItems[key]?.forEach { $0.isHidden = true }
+            if let existing = expandedDisclosureItems[key] {
+                remove(existing, from: menu)
+                eventItems.removeAll { item in existing.contains { $0 === item } }
+            }
             return
         }
         if let existing = expandedDisclosureItems[key] {
-            existing.forEach { $0.isHidden = false }
+            guard menu.index(of: disclosureItem) >= 0 else { return }
+            if existing.contains(where: { $0.menu !== menu }) {
+                reattach(existing, after: disclosureItem, in: menu)
+            }
             // Another section may have taken the room since these rows were fitted.
             guard let fits, !fits() else { return }
             removeExpanded(key, from: menu)
@@ -152,19 +189,28 @@ final class MenuAgendaSession {
     ) {
         let key = ObjectIdentifier(disclosureItem)
         guard isExpanded else {
-            expandedDisclosureItems[key]?.forEach { $0.isHidden = true }
+            if let existing = expandedDisclosureItems[key] {
+                remove(existing, from: menu)
+                eventItems.removeAll { item in existing.contains { $0 === item } }
+            }
             return
         }
         if let existing = expandedDisclosureItems[key] {
+            guard menu.index(of: disclosureItem) >= 0 else { return }
+            let detached = existing.filter { $0.menu !== menu }
             if let maxHeight {
-                let addedHeight = existing.filter(\.isHidden).reduce(0) { $0 + metrics.unhiddenHeight(of: $1) }
+                let addedHeight = metrics.height(of: detached)
                 if menu.size.height + addedHeight <= maxHeight {
-                    existing.forEach { $0.isHidden = false }
+                    if !detached.isEmpty {
+                        reattach(existing, after: disclosureItem, in: menu)
+                    }
                     if menu.size.height <= maxHeight { return }
                 }
                 removeExpanded(key, from: menu)
             } else {
-                existing.forEach { $0.isHidden = false }
+                if !detached.isEmpty {
+                    reattach(existing, after: disclosureItem, in: menu)
+                }
                 return
             }
         }
@@ -224,7 +270,7 @@ final class MenuAgendaSession {
 
     /// Emergency post-condition trim dropping trailing visible agenda items before `separator`
     /// while `menu.size.height > maxHeight`; never removes `separator` or footer items.
-    func trimTrailingItems(in menu: NSMenu, before separator: NSMenuItem, whileExceeding maxHeight: CGFloat) {
+    func trimTrailingItems(in menu: NSMenu, separator: NSMenuItem, whileExceeding maxHeight: CGFloat) {
         while menu.size.height > maxHeight {
             let sepIdx = menu.index(of: separator)
             guard sepIdx > 0 else { break }
@@ -247,8 +293,16 @@ final class MenuAgendaSession {
                 }
             }
         }
-        if !eventItems.contains(where: { $0.menu === menu && !$0.isHidden }) {
-            separator.isHidden = true
+        if !eventItems.contains(where: { $0.menu === menu }), separator.menu === menu {
+            menu.removeItem(separator)
+        }
+    }
+
+    private func reattach(_ existing: [NSMenuItem], after disclosureItem: NSMenuItem, in menu: NSMenu) {
+        remove(existing, from: menu)
+        insert(existing, after: disclosureItem, in: menu)
+        for item in existing where !eventItems.contains(where: { $0 === item }) {
+            eventItems.append(item)
         }
     }
 
@@ -299,12 +353,19 @@ final class MenuAgendaSession {
         updateHighlight(to: nil)
     }
 
-    /// Removes all agenda items before `separator`, clears disclosure tracking and the remembered
-    /// earlier expansion, and clears highlight.
-    func clear(in menu: NSMenu, before separator: NSMenuItem) {
+    /// Removes all agenda items and `separator` from `menu`, clears disclosure tracking and the
+    /// remembered earlier expansion, and clears highlight.
+    func clear(in menu: NSMenu, separator: NSMenuItem) {
         earlierExpandedDay = nil
         clearHighlight()
-        replace(with: [], in: menu, before: separator)
+        expandedDisclosureItems.removeAll()
+        for item in eventItems where item.menu === menu {
+            menu.removeItem(item)
+        }
+        if separator.menu === menu {
+            menu.removeItem(separator)
+        }
+        eventItems = []
     }
 
     /// Whether the inline `"Upcoming"` section starts expanded for `defaults`.

@@ -24,6 +24,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private weak var pendingKeyEquivalentItem: NSMenuItem?
 
     private let calendarItem = NSMenuItem()
+    private let settingsItem = NSMenuItem()
     private let openItem = NSMenuItem()
     private let agendaSession = MenuAgendaSession()
     private let eventsEndSeparator = NSMenuItem.separator()
@@ -57,6 +58,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     var attachedStatusItem: NSStatusItem { statusItem }
     var attachedMenu: NSMenu { menu }
     var calendarMenuItem: NSMenuItem { calendarItem }
+    var footerAnchorItem: NSMenuItem { settingsItem }
     var agendaEndSeparator: NSMenuItem { eventsEndSeparator }
     var agendaSessionForTesting: MenuAgendaSession { agendaSession }
     var hasActiveKeyMonitor: Bool { keyMonitor != nil }
@@ -145,7 +147,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         Self.addFixedItems(
             to: menu,
             calendarItem: calendarItem,
-            eventsEndSeparator: eventsEndSeparator,
+            settingsItem: settingsItem,
             openItem: openItem,
             target: self
         )
@@ -154,20 +156,20 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     static func addFixedItems(
         to menu: NSMenu,
         calendarItem: NSMenuItem,
-        eventsEndSeparator: NSMenuItem,
+        settingsItem: NSMenuItem,
         openItem: NSMenuItem,
         target: AnyObject
     ) {
         menu.addItem(calendarItem)
         menu.addItem(.separator())
-        menu.addItem(eventsEndSeparator)
 
         // No target: the responder chain delivers it to the app delegate.
-        menu.addItem(NSMenuItem(
-            title: String(localized: "Settings…"),
-            action: #selector(AppDelegate.showSettings(_:)),
-            keyEquivalent: ","
-        ))
+        settingsItem.title = String(localized: "Settings…")
+        settingsItem.action = #selector(AppDelegate.showSettings(_:))
+        settingsItem.target = nil
+        settingsItem.keyEquivalent = ","
+        settingsItem.keyEquivalentModifierMask = [.command]
+        menu.addItem(settingsItem)
 
         // Named after the calendar app as each opening is prepared.
         openItem.title = String(localized: "Open Calendar")
@@ -382,14 +384,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 textFitter = nil
                 barImages = nil
                 openingApp = nil
-                agendaSession.clear(in: menu, before: eventsEndSeparator)
+                agendaSession.clear(in: menu, separator: eventsEndSeparator)
             case .releaseOpening:
                 clearPreparedOpening()
                 selection = nil
                 textFitter = nil
                 barImages = nil
                 openingApp = nil
-                agendaSession.clear(in: menu, before: eventsEndSeparator)
+                agendaSession.clear(in: menu, separator: eventsEndSeparator)
                 store.menuDidClose()
             }
         }
@@ -424,41 +426,27 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         Self.fitEventItems(
             parts: parts,
             in: menu,
-            before: eventsEndSeparator,
+            before: settingsItem,
+            separator: eventsEndSeparator,
             session: agendaSession,
             availableHeight: availableHeight,
             metrics: resolvedHeightMetrics()
         )
     }
 
-    /// Inserts the selected day's agenda items before `separator` and trims upcoming lookahead
-    /// rows, then the collapsed upcoming disclosure, then selected-day rows to fit `availableHeight`.
-    /// A remembered expanded earlier section then gets the room that's left (with one row's budget
-    /// reserved beforehand so its overflow item doesn't push the footer off screen).
+    /// Inserts the selected day's agenda items before `anchor` (followed by `separator`) and
+    /// trims upcoming lookahead rows, then the collapsed upcoming disclosure, then selected-day rows
+    /// to fit `availableHeight`. A remembered expanded earlier section then gets the room that's
+    /// left (with one row's budget reserved beforehand so its overflow item doesn't push the
+    /// footer off screen).
     static func fitEventItems(
         parts: DayEventMenuItems.Parts,
         in menu: NSMenu,
-        before separator: NSMenuItem,
-        session: MenuAgendaSession,
-        availableHeight: CGFloat?
-    ) {
-        fitEventItems(
-            parts: parts,
-            in: menu,
-            before: separator,
-            session: session,
-            availableHeight: availableHeight,
-            metrics: .measure()
-        )
-    }
-
-    static func fitEventItems(
-        parts: DayEventMenuItems.Parts,
-        in menu: NSMenu,
-        before separator: NSMenuItem,
+        before anchor: NSMenuItem,
+        separator: NSMenuItem,
         session: MenuAgendaSession,
         availableHeight: CGFloat?,
-        metrics: MenuHeightMetrics
+        metrics: MenuHeightMetrics = .measure()
     ) {
         let maxHeight = availableHeight.map { $0 - screenMargin }
         let reserveForEarlier: CGFloat = (parts.isEarlierExpanded && parts.earlierRows != nil)
@@ -467,7 +455,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         fitSections(
             parts: parts,
             in: menu,
-            before: separator,
+            before: anchor,
+            separator: separator,
             session: session,
             maxHeight: maxHeight.map { $0 - reserveForEarlier },
             hardMaxHeight: maxHeight,
@@ -491,7 +480,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private static func fitSections(
         parts: DayEventMenuItems.Parts,
         in menu: NSMenu,
-        before separator: NSMenuItem,
+        before anchor: NSMenuItem,
+        separator: NSMenuItem,
         session: MenuAgendaSession,
         maxHeight: CGFloat?,
         hardMaxHeight: CGFloat?,
@@ -505,7 +495,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             session.replace(
                 with: parts.items(limit: DayEventMenuItems.maxShownEvents, maxUpcomingRows: upcomingRowsLimit),
                 in: menu,
-                before: separator
+                before: anchor,
+                separator: separator
             )
             if parts.isUpcomingExpanded, let upcomingDisclosure = parts.upcomingDisclosure {
                 let visible = parts.visibleUpcomingItems(maxRows: upcomingRowsLimit)
@@ -515,7 +506,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
 
         let currentAgendaHeight = metrics.height(of: session.eventItems.filter { $0.menu === menu })
-            + (separator.isHidden ? 0 : metrics.separatorHeight)
+            + (separator.menu === menu ? metrics.separatorHeight : 0)
         let fixedHeight = menu.size.height - currentAgendaHeight
 
         func predictedFits(_ items: [NSMenuItem]) -> Bool {
@@ -549,7 +540,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             }
         }
 
-        session.replace(with: chosen, in: menu, before: separator)
+        session.replace(with: chosen, in: menu, before: anchor, separator: separator)
 
         let limitHeight = hardMaxHeight ?? targetMax
         if menu.size.height > limitHeight {
@@ -560,26 +551,26 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 while upcomingRowsLimit > 0, menu.size.height > limitHeight {
                     upcomingRowsLimit -= 1
                     chosen = parts.items(limit: todayLimit, maxUpcomingRows: upcomingRowsLimit)
-                    session.replace(with: chosen, in: menu, before: separator)
+                    session.replace(with: chosen, in: menu, before: anchor, separator: separator)
                 }
             }
             if includeUpcoming, (!parts.isUpcomingExpanded || upcomingRowsLimit > 0), menu.size.height > limitHeight {
                 includeUpcoming = false
                 upcomingRowsLimit = 0
                 chosen = parts.items(limit: todayLimit, maxUpcomingRows: 0, includeUpcomingSection: false)
-                session.replace(with: chosen, in: menu, before: separator)
+                session.replace(with: chosen, in: menu, before: anchor, separator: separator)
             }
             if todayLimit > 0, start > 0, menu.size.height > limitHeight {
                 let fallbackStart = min(start, todayLimit) - 1
                 for candidate in stride(from: fallbackStart, through: 0, by: -1) {
                     todayLimit = candidate
                     chosen = parts.items(limit: candidate, maxUpcomingRows: 0, includeUpcomingSection: false)
-                    session.replace(with: chosen, in: menu, before: separator)
+                    session.replace(with: chosen, in: menu, before: anchor, separator: separator)
                     if menu.size.height <= limitHeight { break }
                 }
             }
             if menu.size.height > limitHeight {
-                session.trimTrailingItems(in: menu, before: separator, whileExceeding: limitHeight)
+                session.trimTrailingItems(in: menu, separator: separator, whileExceeding: limitHeight)
             }
         }
 
@@ -673,19 +664,19 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         if items.isEmpty {
             lastFittedAvailableHeight = nil
         }
-        agendaSession.replace(with: items, in: menu, before: eventsEndSeparator)
+        agendaSession.replace(with: items, in: menu, before: settingsItem, separator: eventsEndSeparator)
     }
 
-    /// Swaps the selected day's items, which sit just before `separator` (the events' end), and
-    /// hides the separator when there are none (no access): one separator is then enough.
-    static func replace(_ old: [NSMenuItem], with new: [NSMenuItem], in menu: NSMenu, before separator: NSMenuItem) {
-        old.forEach(menu.removeItem)
-        var index = menu.index(of: separator)
-        for item in new {
-            menu.insertItem(item, at: index)
-            index += 1
-        }
-        separator.isHidden = new.isEmpty
+    /// Swaps the selected day's items before `anchor` (followed by `separator`), detaching
+    /// `separator` instead of setting `isHidden` when `new` is empty.
+    static func replace(
+        _ old: [NSMenuItem],
+        with new: [NSMenuItem],
+        in menu: NSMenu,
+        before anchor: NSMenuItem,
+        separator: NSMenuItem
+    ) {
+        MenuAgendaSession.swapItems(old, with: new, in: menu, before: anchor, separator: separator)
     }
 
     @objc private func openEvent(_ sender: NSMenuItem) {

@@ -20,6 +20,7 @@ import Testing
         #expect(footer[2].isSeparatorItem, sourceLocation: sourceLocation)
         #expect(footer[3].title == String(localized: "Quit"), sourceLocation: sourceLocation)
         #expect(footer[3].keyEquivalent == "q", sourceLocation: sourceLocation)
+        #expect(menu.items.allSatisfy { !$0.isHidden }, sourceLocation: sourceLocation)
     }
 
     @Test func accessibilityLabelIncludesAppNameAndCompleteDate() {
@@ -142,37 +143,38 @@ import Testing
     @Test func addFixedItemsLaysOutCalendarSeparatorAndFooterActions() {
         let menu = NSMenu()
         let calendarItem = NSMenuItem()
-        let eventsEndSeparator = NSMenuItem.separator()
+        let settingsItem = NSMenuItem()
         let openItem = NSMenuItem()
         let target = Target()
 
         StatusItemController.addFixedItems(
             to: menu,
             calendarItem: calendarItem,
-            eventsEndSeparator: eventsEndSeparator,
+            settingsItem: settingsItem,
             openItem: openItem,
             target: target
         )
 
-        #expect(menu.items.count == 7)
+        #expect(menu.items.count == 6)
         #expect(menu.items[0] === calendarItem)
         #expect(menu.items[1].isSeparatorItem)
-        #expect(menu.items[2] === eventsEndSeparator)
-        #expect(menu.items[3].title == String(localized: "Settings…"))
-        #expect(menu.items[3].action == #selector(AppDelegate.showSettings(_:)))
-        #expect(menu.items[3].target == nil)
-        #expect(menu.items[3].keyEquivalent == ",")
-        #expect(menu.items[3].keyEquivalentModifierMask == .command)
-        #expect(menu.items[4] === openItem)
+        #expect(menu.items[2] === settingsItem)
+        #expect(settingsItem.title == String(localized: "Settings…"))
+        #expect(settingsItem.action == #selector(AppDelegate.showSettings(_:)))
+        #expect(settingsItem.target == nil)
+        #expect(settingsItem.keyEquivalent == ",")
+        #expect(settingsItem.keyEquivalentModifierMask == .command)
+        #expect(menu.items[3] === openItem)
         #expect(openItem.title == String(localized: "Open Calendar"))
         #expect(openItem.target === target)
         #expect(openItem.keyEquivalent == "")
-        #expect(menu.items[5].isSeparatorItem)
-        #expect(menu.items[6].title == String(localized: "Quit"))
-        #expect(menu.items[6].action == #selector(NSApplication.terminate(_:)))
-        #expect(menu.items[6].target == nil)
-        #expect(menu.items[6].keyEquivalent == "q")
-        #expect(menu.items[6].keyEquivalentModifierMask == .command)
+        #expect(menu.items[4].isSeparatorItem)
+        #expect(menu.items[5].title == String(localized: "Quit"))
+        #expect(menu.items[5].action == #selector(NSApplication.terminate(_:)))
+        #expect(menu.items[5].target == nil)
+        #expect(menu.items[5].keyEquivalent == "q")
+        #expect(menu.items[5].keyEquivalentModifierMask == .command)
+        #expect(menu.items.allSatisfy { !$0.isHidden })
     }
 
     @Test func matchingKeyEquivalentItemMatchesCommandCommaAndCommandQOnly() throws {
@@ -181,12 +183,12 @@ import Testing
         StatusItemController.addFixedItems(
             to: menu,
             calendarItem: NSMenuItem(),
-            eventsEndSeparator: NSMenuItem.separator(),
+            settingsItem: NSMenuItem(),
             openItem: NSMenuItem(),
             target: Target()
         )
-        let settingsItem = menu.items[3]
-        let quitItem = menu.items[6]
+        let settingsItem = menu.items[2]
+        let quitItem = menu.items[5]
 
         func keyEvent(
             _ characters: String,
@@ -247,37 +249,53 @@ import Testing
         ) == nil)
     }
 
-    @Test func replaceSwapsDynamicItemsBeforeSeparatorAndHidesSeparatorWhenEmpty() {
+    @Test func replaceSwapsDynamicItemsBeforeSeparatorAndDetachesSeparatorWhenEmpty() {
         let menu = NSMenu()
         let calendarItem = NSMenuItem()
+        let settingsItem = NSMenuItem()
         let eventsEndSeparator = NSMenuItem.separator()
         let openItem = NSMenuItem()
         let target = Target()
         StatusItemController.addFixedItems(
             to: menu,
             calendarItem: calendarItem,
-            eventsEndSeparator: eventsEndSeparator,
+            settingsItem: settingsItem,
             openItem: openItem,
             target: target
         )
+        #expect(eventsEndSeparator.menu == nil)
+        #expect(menu.items.allSatisfy { !$0.isHidden })
 
         let first = NSMenuItem(title: "First", action: nil, keyEquivalent: "")
         let second = NSMenuItem(title: "Second", action: nil, keyEquivalent: "")
-        StatusItemController.replace([], with: [first, second], in: menu, before: eventsEndSeparator)
-        #expect(!eventsEndSeparator.isHidden)
+        StatusItemController.replace([], with: [first, second], in: menu, before: settingsItem, separator: eventsEndSeparator)
+        #expect(eventsEndSeparator.menu === menu)
         #expect(menu.index(of: first) == 2)
         #expect(menu.index(of: second) == 3)
         #expect(menu.index(of: eventsEndSeparator) == 4)
+        #expect(menu.index(of: settingsItem) == 5)
+        #expect(menu.items.allSatisfy { !$0.isHidden })
 
         let third = NSMenuItem(title: "Third", action: nil, keyEquivalent: "")
-        StatusItemController.replace([first, second], with: [third], in: menu, before: eventsEndSeparator)
-        #expect(!eventsEndSeparator.isHidden)
+        StatusItemController.replace([first, second], with: [third], in: menu, before: settingsItem, separator: eventsEndSeparator)
+        #expect(eventsEndSeparator.menu === menu)
         #expect(menu.index(of: third) == 2)
         #expect(menu.index(of: eventsEndSeparator) == 3)
+        #expect(menu.index(of: settingsItem) == 4)
+        #expect(menu.items.allSatisfy { !$0.isHidden })
 
-        StatusItemController.replace([third], with: [], in: menu, before: eventsEndSeparator)
-        #expect(eventsEndSeparator.isHidden)
-        #expect(menu.index(of: eventsEndSeparator) == 2)
+        StatusItemController.replace([third], with: [], in: menu, before: settingsItem, separator: eventsEndSeparator)
+        #expect(eventsEndSeparator.menu == nil)
+        #expect(menu.index(of: settingsItem) == 2)
+        #expect(menu.items.allSatisfy { !$0.isHidden })
+
+        // Cold empty -> populated transition re-inserts the separator rather than unhiding it.
+        StatusItemController.replace([], with: [first], in: menu, before: settingsItem, separator: eventsEndSeparator)
+        #expect(eventsEndSeparator.menu === menu)
+        #expect(menu.index(of: first) == 2)
+        #expect(menu.index(of: eventsEndSeparator) == 3)
+        #expect(menu.index(of: settingsItem) == 4)
+        #expect(menu.items.allSatisfy { !$0.isHidden })
     }
 
     @Test func confinementRectCornerFlipsWhenOverflowingAndSkipsFallbackPopUp() {
@@ -397,13 +415,14 @@ import Testing
         menu.autoenablesItems = false
         let calendarItem = NSMenuItem()
         calendarItem.view = NSView(frame: NSRect(x: 0, y: 0, width: 294, height: 240))
+        let settingsItem = NSMenuItem()
         let eventsEndSeparator = NSMenuItem.separator()
         let openItem = NSMenuItem()
         let target = Target()
         StatusItemController.addFixedItems(
             to: menu,
             calendarItem: calendarItem,
-            eventsEndSeparator: eventsEndSeparator,
+            settingsItem: settingsItem,
             openItem: openItem,
             target: target
         )
@@ -467,9 +486,9 @@ import Testing
 
         // 1. Expanded upcoming trims trailing lookahead rows before Today's rows.
         let expandedParts = try buildParts(isUpcomingExpanded: true)
-        session.replace(with: expandedParts.items(limit: 3, maxUpcomingRows: 4), in: menu, before: eventsEndSeparator)
+        session.replace(with: expandedParts.items(limit: 3, maxUpcomingRows: 4), in: menu, before: settingsItem, separator: eventsEndSeparator)
         let fullExpandedHeight = menu.size.height
-        session.replace(with: expandedParts.items(limit: 3, maxUpcomingRows: 1), in: menu, before: eventsEndSeparator)
+        session.replace(with: expandedParts.items(limit: 3, maxUpcomingRows: 1), in: menu, before: settingsItem, separator: eventsEndSeparator)
         let oneUpcomingHeight = menu.size.height
         #expect(oneUpcomingHeight < fullExpandedHeight)
 
@@ -477,7 +496,8 @@ import Testing
         StatusItemController.fitEventItems(
             parts: expandedParts,
             in: menu,
-            before: eventsEndSeparator,
+            before: settingsItem,
+            separator: eventsEndSeparator,
             session: session,
             availableHeight: expandedTightAvailable
         )
@@ -492,9 +512,9 @@ import Testing
 
         // 2. Collapsed upcoming drops the "Upcoming" disclosure before dropping Today's rows.
         let collapsedParts = try buildParts(isUpcomingExpanded: false)
-        session.replace(with: collapsedParts.items(limit: 3, includeUpcomingSection: true), in: menu, before: eventsEndSeparator)
+        session.replace(with: collapsedParts.items(limit: 3, includeUpcomingSection: true), in: menu, before: settingsItem, separator: eventsEndSeparator)
         let withCollapsedHeight = menu.size.height
-        session.replace(with: collapsedParts.items(limit: 3, includeUpcomingSection: false), in: menu, before: eventsEndSeparator)
+        session.replace(with: collapsedParts.items(limit: 3, includeUpcomingSection: false), in: menu, before: settingsItem, separator: eventsEndSeparator)
         let withoutUpcomingHeight = menu.size.height
         #expect(withoutUpcomingHeight < withCollapsedHeight)
 
@@ -502,7 +522,8 @@ import Testing
         StatusItemController.fitEventItems(
             parts: collapsedParts,
             in: menu,
-            before: eventsEndSeparator,
+            before: settingsItem,
+            separator: eventsEndSeparator,
             session: session,
             availableHeight: collapsedTightAvailable
         )
@@ -515,7 +536,7 @@ import Testing
         #expect(menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today Three" })
 
         // 3. Tighter height trims Today rows into "N more events" so the footer still fits.
-        session.replace(with: collapsedParts.items(limit: 1, maxUpcomingRows: 0, includeUpcomingSection: false), in: menu, before: eventsEndSeparator)
+        session.replace(with: collapsedParts.items(limit: 1, maxUpcomingRows: 0, includeUpcomingSection: false), in: menu, before: settingsItem, separator: eventsEndSeparator)
         let oneTodayWithOverflowHeight = menu.size.height
         #expect(oneTodayWithOverflowHeight < withoutUpcomingHeight)
 
@@ -523,7 +544,8 @@ import Testing
         StatusItemController.fitEventItems(
             parts: collapsedParts,
             in: menu,
-            before: eventsEndSeparator,
+            before: settingsItem,
+            separator: eventsEndSeparator,
             session: session,
             availableHeight: todayTrimAvailable
         )
@@ -539,12 +561,13 @@ import Testing
         menu.autoenablesItems = false
         let calendarItem = NSMenuItem()
         calendarItem.view = NSView(frame: NSRect(x: 0, y: 0, width: 294, height: 240))
+        let settingsItem = NSMenuItem()
         let eventsEndSeparator = NSMenuItem.separator()
         let target = Target()
         StatusItemController.addFixedItems(
             to: menu,
             calendarItem: calendarItem,
-            eventsEndSeparator: eventsEndSeparator,
+            settingsItem: settingsItem,
             openItem: NSMenuItem(),
             target: target
         )
@@ -580,7 +603,9 @@ import Testing
                 session.toggleDisclosure(after: disclosureItem, in: menu, isExpanded: isExpanded, fits: fits, rows: rows)
             }
         ))
-        StatusItemController.fitEventItems(parts: parts, in: menu, before: eventsEndSeparator, session: session, availableHeight: nil)
+        StatusItemController.fitEventItems(
+            parts: parts, in: menu, before: settingsItem, separator: eventsEndSeparator, session: session, availableHeight: nil
+        )
         // Room for about four event rows below what the collapsed menu needs.
         availableHeight = menu.size.height + StatusItemController.screenMargin + 170
 
@@ -604,12 +629,13 @@ import Testing
         menu.autoenablesItems = false
         let calendarItem = NSMenuItem()
         calendarItem.view = NSView(frame: NSRect(x: 0, y: 0, width: 294, height: 240))
+        let settingsItem = NSMenuItem()
         let eventsEndSeparator = NSMenuItem.separator()
         let target = Target()
         StatusItemController.addFixedItems(
             to: menu,
             calendarItem: calendarItem,
-            eventsEndSeparator: eventsEndSeparator,
+            settingsItem: settingsItem,
             openItem: NSMenuItem(),
             target: target
         )
@@ -643,7 +669,7 @@ import Testing
 
         let collapsedHeight = try {
             let parts = try buildParts(now: date(calendar, 2026, 11, 20, 14))
-            session.replace(with: parts.items(limit: DayEventMenuItems.maxShownEvents), in: menu, before: eventsEndSeparator)
+            session.replace(with: parts.items(limit: DayEventMenuItems.maxShownEvents), in: menu, before: settingsItem, separator: eventsEndSeparator)
             return menu.size.height
         }()
         // Room for about four event rows below what the collapsed menu needs.
@@ -653,7 +679,7 @@ import Testing
         for now in [date(calendar, 2026, 11, 20, 14), date(calendar, 2026, 11, 20, 16, 30)] {
             let parts = try buildParts(now: now)
             StatusItemController.fitEventItems(
-                parts: parts, in: menu, before: eventsEndSeparator, session: session, availableHeight: availableHeight
+                parts: parts, in: menu, before: settingsItem, separator: eventsEndSeparator, session: session, availableHeight: availableHeight
             )
             let disclosureItem = try #require(parts.earlierDisclosure.first)
             let disclosure = try #require(disclosureItem.view as? MenuDisclosureItemView)
@@ -677,6 +703,7 @@ import Testing
         let calendarView = NSView(frame: NSRect(x: 0, y: 0, width: calendarWidth, height: 240))
         calendarView.autoresizingMask = [.width]
         calendarItem.view = calendarView
+        let settingsItem = NSMenuItem()
         let eventsEndSeparator = NSMenuItem.separator()
         let openItem = NSMenuItem()
         let target = Target()
@@ -684,7 +711,7 @@ import Testing
         StatusItemController.addFixedItems(
             to: menu,
             calendarItem: calendarItem,
-            eventsEndSeparator: eventsEndSeparator,
+            settingsItem: settingsItem,
             openItem: openItem,
             target: target
         )
@@ -776,7 +803,8 @@ import Testing
         StatusItemController.fitEventItems(
             parts: futureParts,
             in: menu,
-            before: eventsEndSeparator,
+            before: settingsItem,
+            separator: eventsEndSeparator,
             session: session,
             availableHeight: nil
         )
@@ -807,7 +835,8 @@ import Testing
             StatusItemController.fitEventItems(
                 parts: todayParts,
                 in: menu,
-                before: eventsEndSeparator,
+                before: settingsItem,
+                separator: eventsEndSeparator,
                 session: session,
                 availableHeight: nil
             )
@@ -839,7 +868,8 @@ import Testing
         StatusItemController.fitEventItems(
             parts: cappedParts,
             in: menu,
-            before: eventsEndSeparator,
+            before: settingsItem,
+            separator: eventsEndSeparator,
             session: session,
             availableHeight: nil
         )
@@ -852,12 +882,13 @@ import Testing
         menu.autoenablesItems = false
         let calendarItem = NSMenuItem()
         calendarItem.view = NSView(frame: NSRect(x: 0, y: 0, width: 294, height: 240))
+        let settingsItem = NSMenuItem()
         let eventsEndSeparator = NSMenuItem.separator()
         let target = Target()
         StatusItemController.addFixedItems(
             to: menu,
             calendarItem: calendarItem,
-            eventsEndSeparator: eventsEndSeparator,
+            settingsItem: settingsItem,
             openItem: NSMenuItem(),
             target: target
         )
@@ -898,7 +929,9 @@ import Testing
                 )
             }
         ))
-        StatusItemController.fitEventItems(parts: parts, in: menu, before: eventsEndSeparator, session: session, availableHeight: nil)
+        StatusItemController.fitEventItems(
+            parts: parts, in: menu, before: settingsItem, separator: eventsEndSeparator, session: session, availableHeight: nil
+        )
         // Only 10 pt spare (< 1 standard row height): must not overflow with "N more earlier events".
         availableHeight = menu.size.height + StatusItemController.screenMargin + 10
 
@@ -918,12 +951,13 @@ import Testing
         let calendarView = NSView(frame: NSRect(x: 0, y: 0, width: calendarWidth, height: 240))
         calendarView.autoresizingMask = [.width]
         calendarItem.view = calendarView
+        let settingsItem = NSMenuItem()
         let eventsEndSeparator = NSMenuItem.separator()
         let target = Target()
         StatusItemController.addFixedItems(
             to: menu,
             calendarItem: calendarItem,
-            eventsEndSeparator: eventsEndSeparator,
+            settingsItem: settingsItem,
             openItem: NSMenuItem(),
             target: target
         )
@@ -965,11 +999,11 @@ import Testing
         // 1. With trimmable Today rows and only 10 pt spare over collapsed height, fitSections
         //    reserves space by trimming a Today row so "N more earlier events" fits cleanly.
         let upcomingParts = try buildParts(now: date(calendar, 2026, 11, 20, 14))
-        session.replace(with: upcomingParts.items(limit: DayEventMenuItems.maxShownEvents), in: menu, before: eventsEndSeparator)
+        session.replace(with: upcomingParts.items(limit: DayEventMenuItems.maxShownEvents), in: menu, before: settingsItem, separator: eventsEndSeparator)
         let tightWithUpcoming = menu.size.height + StatusItemController.screenMargin + 10
 
         StatusItemController.fitEventItems(
-            parts: upcomingParts, in: menu, before: eventsEndSeparator, session: session, availableHeight: tightWithUpcoming
+            parts: upcomingParts, in: menu, before: settingsItem, separator: eventsEndSeparator, session: session, availableHeight: tightWithUpcoming
         )
         #expect(menu.size.height <= tightWithUpcoming - StatusItemController.screenMargin)
         #expect(menu.size.width == calendarWidth)
@@ -979,11 +1013,11 @@ import Testing
 
         // 2. When no trimmable rows exist (all events finished), must not insert "N more earlier events" past budget.
         let pastOnlyParts = try buildParts(now: date(calendar, 2026, 11, 20, 18))
-        session.replace(with: pastOnlyParts.items(limit: DayEventMenuItems.maxShownEvents), in: menu, before: eventsEndSeparator)
+        session.replace(with: pastOnlyParts.items(limit: DayEventMenuItems.maxShownEvents), in: menu, before: settingsItem, separator: eventsEndSeparator)
         let tightPastOnly = menu.size.height + StatusItemController.screenMargin + 10
 
         StatusItemController.fitEventItems(
-            parts: pastOnlyParts, in: menu, before: eventsEndSeparator, session: session, availableHeight: tightPastOnly
+            parts: pastOnlyParts, in: menu, before: settingsItem, separator: eventsEndSeparator, session: session, availableHeight: tightPastOnly
         )
         #expect(menu.size.height <= tightPastOnly - StatusItemController.screenMargin)
         #expect(menu.size.width == calendarWidth)
