@@ -4,16 +4,15 @@ import Foundation
 /// Builds the selected day's (and optional upcoming week's) agenda items below the calendar inside
 /// `NSMenu`: a promoted `MenuDayHeaderView`, a quiet inline disclosure for earlier events,
 /// interactive `EventMenuItemView` rows for Today, and a collapsible muted `Upcoming · N this week`
-/// disclosure with two-line `UpcomingEventMenuItemView` rows and inset `UpcomingDayDividerView` rules.
+/// disclosure with Concept 3 `UpcomingDayHeaderView` sections and single-row `UpcomingEventMenuItemView`s.
 @MainActor
 enum DayEventMenuItems {
     /// Upcoming events listed inline before collapsing the rest under "N more events".
     static let maxShownEvents = DayAgendaLogic.maxInlineEvents
 
-    /// One upcoming-day lookahead section (optional inset divider rule + two-line event rows).
+    /// One upcoming-day lookahead section (two-tone hairline-ruled day header + single-row event rows).
     struct UpcomingGroup {
-        /// Inset divider shown before this group when a preceding group has visible rows.
-        let divider: NSMenuItem?
+        let header: NSMenuItem
         let rows: [NSMenuItem]
     }
 
@@ -28,8 +27,8 @@ enum DayEventMenuItems {
         var allItems: [NSMenuItem] { items(count) }
     }
 
-    /// `groups`' rows up to `maxRows` event rows (all when nil), inserting each group's
-    /// `divider` strictly between visible groups and never leaving leading or trailing dividers.
+    /// `groups`' rows up to `maxRows` event rows (all when nil), prepending each visible
+    /// group's `header` strictly when that group receives at least one row.
     static func visibleUpcomingItems(_ groups: [UpcomingGroup], maxRows: Int? = nil) -> [NSMenuItem] {
         guard !groups.isEmpty else { return [] }
         var remaining = maxRows ?? groups.reduce(0) { $0 + $1.rows.count }
@@ -38,9 +37,7 @@ enum DayEventMenuItems {
         for group in groups {
             let taken = Array(group.rows.prefix(remaining))
             guard !taken.isEmpty else { continue }
-            if !items.isEmpty, let divider = group.divider {
-                items.append(divider)
-            }
+            items.append(group.header)
             items.append(contentsOf: taken)
             remaining -= taken.count
             if remaining == 0 { break }
@@ -211,10 +208,14 @@ enum DayEventMenuItems {
         func upcomingEventItem(
             _ event: CalendarEvent,
             group: AgendaRange.UpcomingDayGroup,
-            weekdayTag: String,
             target: AnyObject?
         ) -> NSMenuItem {
-            let timeText = EventLayout.timeText(
+            let timeText = DayAgendaLogic.compactStartTimeText(
+                for: event,
+                on: group.day,
+                calendar: selection.calendar
+            )
+            let spokenTimeText = EventLayout.timeText(
                 for: event,
                 on: group.day,
                 calendar: selection.calendar
@@ -226,8 +227,8 @@ enum DayEventMenuItems {
             item.view = UpcomingEventMenuItemView(
                 event: event,
                 dayLabel: group.title,
-                weekdayTag: weekdayTag,
                 timeText: timeText,
+                spokenTimeText: spokenTimeText,
                 venueText: venueText,
                 namesCalendar: namesCalendar,
                 width: selection.width,
@@ -237,27 +238,30 @@ enum DayEventMenuItems {
         }
 
         func buildUpcomingGroups(target: AnyObject?) -> [UpcomingGroup] {
-            selection.upcomingDays.enumerated().map { index, group in
-                let divider: NSMenuItem?
-                if index > 0 {
-                    let dividerItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-                    dividerItem.isEnabled = false
-                    dividerItem.view = UpcomingDayDividerView(width: selection.width)
-                    divider = dividerItem
-                } else {
-                    divider = nil
+            selection.upcomingDays
+                .filter { !$0.events.isEmpty }
+                .enumerated()
+                .map { index, group in
+                    let headerParts = DayAgendaLogic.compactUpcomingDayParts(
+                        for: group.day,
+                        today: selection.today,
+                        calendar: selection.calendar
+                    )
+                    let headerItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+                    headerItem.isEnabled = false
+                    headerItem.view = UpcomingDayHeaderView(
+                        full: headerParts.full,
+                        emphasizedRange: headerParts.emphasizedRange,
+                        width: selection.width,
+                        isFirst: index == 0
+                    )
+                    return UpcomingGroup(
+                        header: headerItem,
+                        rows: group.events.map {
+                            upcomingEventItem($0, group: group, target: target)
+                        }
+                    )
                 }
-                let weekdayTag = DayAgendaLogic.upcomingWeekdayTag(
-                    for: group.day,
-                    calendar: selection.calendar
-                )
-                return UpcomingGroup(
-                    divider: divider,
-                    rows: group.events.map {
-                        upcomingEventItem($0, group: group, weekdayTag: weekdayTag, target: target)
-                    }
-                )
-            }
         }
 
         func submenuEventItem(_ event: CalendarEvent, on day: Date, target: AnyObject?) -> NSMenuItem {

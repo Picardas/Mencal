@@ -126,7 +126,7 @@ import Testing
         #expect(rows.items(0).first?.title == DayAgendaLogic.moreEarlierLabel(count: 6))
     }
 
-    @Test func upcomingRowsForALimitInsertDividersOnlyBetweenVisibleGroups() throws {
+    @Test func upcomingRowsForALimitInsertHeadersOnlyForVisibleGroups() throws {
         let saturday = date(calendar, 2026, 11, 21)
         let sunday = date(calendar, 2026, 11, 22)
         let monday = date(calendar, 2026, 11, 23)
@@ -157,44 +157,85 @@ import Testing
         _ = disclosure.accessibilityPerformPress()
         let rows = try #require(upcomingRows)
         #expect(rows.count == 5)
-        // 5 event rows + 2 dividers across 3 groups.
-        #expect(rows.allItems.count == 7)
-        #expect(rows.allItems.filter { $0.view is UpcomingDayDividerView }.count == 2)
+        // 5 event rows + 3 day headers across 3 groups.
+        #expect(rows.allItems.count == 8)
+        let allHeaders = rows.allItems.compactMap { $0.view as? UpcomingDayHeaderView }
+        #expect(allHeaders.count == 3)
+        #expect(allHeaders[0].frame.height == 20)
+        #expect(allHeaders[1].frame.height == 24)
+        #expect(allHeaders[2].frame.height == 24)
 
         #expect(rows.items(0).isEmpty)
         let one = rows.items(1)
-        #expect(one.count == 1)
-        #expect(!(one.first?.view is UpcomingDayDividerView))
+        #expect(one.count == 2)
+        #expect(one[0].view is UpcomingDayHeaderView)
         #expect(one.compactMap { ($0.representedObject as? CalendarEvent)?.title } == ["Sat 1"])
 
         let two = rows.items(2)
-        #expect(two.count == 2)
-        #expect(two.allSatisfy { !($0.view is UpcomingDayDividerView) })
+        #expect(two.count == 3)
+        #expect(two.filter { $0.view is UpcomingDayHeaderView }.count == 1)
         #expect(two.compactMap { ($0.representedObject as? CalendarEvent)?.title } == ["Sat 1", "Sat 2"])
 
         let three = rows.items(3)
-        #expect(three.map { $0.view is UpcomingDayDividerView } == [false, false, true, false])
+        #expect(three.map { $0.view is UpcomingDayHeaderView } == [true, false, false, true, false])
         #expect(three.compactMap { ($0.representedObject as? CalendarEvent)?.title } == ["Sat 1", "Sat 2", "Sun 1"])
 
-        // Leading empty group must never emit a leading divider.
+        // Leading empty group must never emit an orphan header in visibleUpcomingItems.
         let leadingEmpty = [
-            DayEventMenuItems.UpcomingGroup(divider: nil, rows: []),
             DayEventMenuItems.UpcomingGroup(
-                divider: {
-                    let divider = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-                    divider.isEnabled = false
-                    divider.view = UpcomingDayDividerView(width: 296)
-                    return divider
+                header: {
+                    let h = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+                    h.isEnabled = false
+                    h.view = UpcomingDayHeaderView(full: "Empty", emphasizedRange: nil, width: 296, isFirst: true)
+                    return h
+                }(),
+                rows: []
+            ),
+            DayEventMenuItems.UpcomingGroup(
+                header: {
+                    let h = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+                    h.isEnabled = false
+                    h.view = UpcomingDayHeaderView(full: "Sunday 22 Nov", emphasizedRange: nil, width: 296, isFirst: false)
+                    return h
                 }(),
                 rows: [NSMenuItem(title: "Row", action: nil, keyEquivalent: "")]
             ),
         ]
         let visibleAfterEmpty = DayEventMenuItems.visibleUpcomingItems(leadingEmpty)
-        #expect(visibleAfterEmpty.count == 1)
-        #expect(!(visibleAfterEmpty.first?.view is UpcomingDayDividerView))
+        #expect(visibleAfterEmpty.count == 2)
+        #expect((visibleAfterEmpty[0].view as? UpcomingDayHeaderView)?.displayedText == "Sunday 22 Nov")
+        #expect(visibleAfterEmpty[1].title == "Row")
 
-        // Empty-events UpcomingDayGroup allocates neither upcomingSeparator nor upcomingDisclosure.
+        // When [emptyGroup, nonEmptyGroup] is built through parts(for:), the first non-empty group's header gets isFirst == true (20 pt).
         let emptyGroup = AgendaRange.UpcomingDayGroup(day: saturday, title: "Tomorrow", events: [])
+        let nonEmptyGroup = AgendaRange.UpcomingDayGroup(
+            day: sunday,
+            title: "Sunday 22 November",
+            events: [event(date(calendar, 2026, 11, 22, 10), date(calendar, 2026, 11, 22, 11), title: "Sun Event")]
+        )
+        let mixedSelection = DaySelection(
+            day: date(calendar, 2026, 11, 20),
+            today: date(calendar, 2026, 11, 20),
+            now: date(calendar, 2026, 11, 20, 12),
+            calendar: calendar,
+            events: DayEvents(),
+            width: 296,
+            upcomingDays: [emptyGroup, nonEmptyGroup]
+        )
+        let mixedParts = try #require(DayEventMenuItems.parts(
+            for: mixedSelection,
+            fitter: TextFitter(menuWidth: 296),
+            bars: BarImages(),
+            calendarApp: .appleCalendar,
+            target: Target(),
+            openEvent: #selector(Target.open(_:)),
+            openCalendar: #selector(Target.open(_:))
+        ))
+        #expect(mixedParts.upcomingGroups.count == 1)
+        let firstNonEmptyHeader = try #require(mixedParts.upcomingGroups[0].header.view as? UpcomingDayHeaderView)
+        #expect(firstNonEmptyHeader.frame.height == 20)
+
+        // All-empty UpcomingDayGroup list allocates neither upcomingSeparator nor upcomingDisclosure.
         let emptySelection = DaySelection(
             day: date(calendar, 2026, 11, 20),
             today: date(calendar, 2026, 11, 20),
@@ -274,7 +315,7 @@ import Testing
         #expect(pendingRow.joinButton == nil)
     }
 
-    @Test func upcomingDaysUseTablessDisclosureUpcomingRowsAndThisWeekDetail() throws {
+    @Test func upcomingDaysUseConcept3HeadersAndThisWeekDetail() throws {
         let tomorrow = date(calendar, 2026, 11, 21)
         let joinURL = try #require(URL(string: "https://meet.google.com/abc-defg-hij"))
         let base = event(date(calendar, 2026, 11, 21, 9), date(calendar, 2026, 11, 21, 10), title: "Tomorrow Sync")
@@ -327,9 +368,12 @@ import Testing
         #expect(collapsedItems[0].view is MenuDayHeaderView)
         #expect(collapsedItems.contains { $0.isSeparatorItem })
         let disclosure = try #require(collapsedItems.last?.view as? MenuDisclosureItemView)
+        #expect(disclosure.frame.height == 26)
+        #expect(disclosure.pillCornerRadius == 8)
         #expect(!disclosure.isExpanded)
         #expect(disclosure.accessibilityLabel() == String(localized: "Upcoming") + DayAgendaLogic.upcomingDetail(count: 1))
-        // Collapsed state holds no expanded upcoming event rows yet.
+        // Collapsed state holds no expanded upcoming headers or event rows yet.
+        #expect(!collapsedItems.contains { $0.view is UpcomingDayHeaderView })
         #expect(!collapsedItems.contains { ($0.representedObject as? CalendarEvent)?.title == "Tomorrow Sync" })
 
         // `StatusItemController.fitEventItems()` passes `maxUpcomingRows: parts.totalUpcomingGroupRows`
@@ -354,13 +398,15 @@ import Testing
         #expect(disclosure.isExpanded)
         #expect(disclosure.accessibilityLabel() == String(localized: "Upcoming") + DayAgendaLogic.upcomingDetail(count: 1))
         #expect(toggledStates == [true])
-        #expect(revealedUpcoming.count == 1)
-        let upcomingRow = try #require(revealedUpcoming[0].view as? UpcomingEventMenuItemView)
-        #expect(upcomingRow.frame.height == 38)
-        #expect(upcomingRow.pillCornerRadius == 9)
+        #expect(revealedUpcoming.count == 2)
+        let revealedHeader = try #require(revealedUpcoming[0].view as? UpcomingDayHeaderView)
+        #expect(revealedHeader.frame.height == 20)
+        let upcomingRow = try #require(revealedUpcoming[1].view as? UpcomingEventMenuItemView)
+        #expect(upcomingRow.frame.height == 28)
+        #expect(upcomingRow.pillCornerRadius == 8)
         #expect(upcomingRow.hasVideoIcon)
         #expect(upcomingRow.venueText == "Google Meet")
-        #expect((revealedUpcoming[0].representedObject as? CalendarEvent)?.title == "Tomorrow Sync")
+        #expect((revealedUpcoming[1].representedObject as? CalendarEvent)?.title == "Tomorrow Sync")
         // Future rows do not duplicate Today's Join button affordance or Now badge.
         #expect(upcomingRow.subviews.allSatisfy { !($0 is NSButton) })
         #expect(upcomingRow.renderedBadgeTitles.isEmpty)
@@ -379,7 +425,7 @@ import Testing
         let trimmed = expandedParts.items(limit: 8, maxUpcomingRows: 0)
         #expect(!trimmed.contains { $0.isSeparatorItem })
         #expect(!trimmed.contains { $0.view is UpcomingEventMenuItemView })
-        #expect(!trimmed.contains { $0.view is UpcomingDayDividerView })
+        #expect(!trimmed.contains { $0.view is UpcomingDayHeaderView })
     }
 
     @Test func eventsBeyondTheLimitGoInTheMoreSubmenu() {
@@ -726,7 +772,7 @@ import Testing
         }
     }
 
-    @Test func multiDayUpcomingDividersAndMidGroupVisibleUpcomingItems() throws {
+    @Test func multiDayUpcomingHeadersAndMidGroupVisibleUpcomingItems() throws {
         let today = date(calendar, 2026, 11, 20)
         let tomorrow = date(calendar, 2026, 11, 21)
         let dayAfter = date(calendar, 2026, 11, 22)
@@ -768,30 +814,38 @@ import Testing
         ))
 
         #expect(built.upcomingGroups.count == 2)
-        #expect(built.upcomingGroups[0].divider == nil)
-        let dividerItem = try #require(built.upcomingGroups[1].divider)
-        #expect(!dividerItem.isEnabled)
-        #expect(dividerItem.representedObject == nil)
-        let dividerView = try #require(dividerItem.view as? UpcomingDayDividerView)
-        #expect(dividerView.frame.height == 5)
-        #expect(!dividerView.isAccessibilityElement())
+        let header1Item = built.upcomingGroups[0].header
+        #expect(!header1Item.isEnabled)
+        #expect(header1Item.representedObject == nil)
+        let header1View = try #require(header1Item.view as? UpcomingDayHeaderView)
+        #expect(header1View.frame.height == 20)
+        #expect(header1View.isAccessibilityElement())
+
+        let header2Item = built.upcomingGroups[1].header
+        #expect(!header2Item.isEnabled)
+        #expect(header2Item.representedObject == nil)
+        let header2View = try #require(header2Item.view as? UpcomingDayHeaderView)
+        #expect(header2View.frame.height == 24)
 
         #expect(built.visibleUpcomingItems(maxRows: 0).isEmpty)
         let exactGroupBoundary = built.visibleUpcomingItems(maxRows: 2)
-        #expect(exactGroupBoundary.count == 2)
-        #expect(!exactGroupBoundary.contains { $0.view is UpcomingDayDividerView })
+        #expect(exactGroupBoundary.count == 3)
+        #expect(exactGroupBoundary[0] === header1Item)
+        #expect(!exactGroupBoundary.contains { $0 === header2Item })
 
         let midGroup = built.visibleUpcomingItems(maxRows: 3)
-        // Day 1 (2 rows) + Divider + Day 2 (1 row, stopping mid-group before S2).
-        #expect(midGroup.count == 4)
-        #expect((midGroup[0].representedObject as? CalendarEvent)?.title == "T1")
-        #expect((midGroup[1].representedObject as? CalendarEvent)?.title == "T2")
-        #expect(midGroup[2] === dividerItem)
-        #expect((midGroup[3].representedObject as? CalendarEvent)?.title == "S1")
+        // Header 1 + Day 1 (2 rows) + Header 2 + Day 2 (1 row, stopping mid-group before S2).
+        #expect(midGroup.count == 5)
+        #expect(midGroup[0] === header1Item)
+        #expect((midGroup[1].representedObject as? CalendarEvent)?.title == "T1")
+        #expect((midGroup[2].representedObject as? CalendarEvent)?.title == "T2")
+        #expect(midGroup[3] === header2Item)
+        #expect((midGroup[4].representedObject as? CalendarEvent)?.title == "S1")
     }
 
-    @Test func upcomingRowShows52ptWithCalendarNameAndStatusBadgesInAccessibility() throws {
+    @Test func upcomingRowShows38ptWithCalendarNameAnd28ptWithout() throws {
         let tomorrow = date(calendar, 2026, 11, 21)
+        let zoomURL = try #require(URL(string: "https://us02web.zoom.us/j/123456789"))
         let base = event(date(calendar, 2026, 11, 21, 9), date(calendar, 2026, 11, 21, 10), title: "Planning")
         let tentative = CalendarEvent(
             calendarItemIdentifier: "t",
@@ -803,7 +857,8 @@ import Testing
             isAllDay: false,
             location: nil,
             color: base.color,
-            participation: .tentative
+            participation: .tentative,
+            meetingURL: zoomURL
         )
         let pending = CalendarEvent(
             calendarItemIdentifier: "p",
@@ -843,23 +898,34 @@ import Testing
         )
         let upcomingRows = built.compactMap { $0.view as? UpcomingEventMenuItemView }
         try #require(upcomingRows.count == 3)
-        #expect(upcomingRows[0].frame.height == 52)
+        #expect(upcomingRows[0].frame.height == 38)
         #expect(upcomingRows[0].renderedBadgeTitles == [String(localized: "Tentative")])
-        #expect(upcomingRows[1].frame.height == 52)
+        #expect(upcomingRows[1].frame.height == 38)
         #expect(upcomingRows[1].renderedBadgeTitles == [String(localized: "Pending")])
-        #expect(upcomingRows[2].frame.height == 38)
+        #expect(upcomingRows[2].frame.height == 28)
         #expect(upcomingRows[2].displayedCalendarTitle == nil)
 
         let tentativeLabel = try #require(upcomingRows[0].accessibilityLabel())
         #expect(tentativeLabel.contains(String(localized: "Tentative")))
         #expect(tentativeLabel.contains("Tomorrow Saturday 21 November"))
+        #expect(tentativeLabel.contains(String(localized: "Video call")))
         #expect(tentativeLabel.contains("Work"))
         #expect(tentativeLabel.components(separatedBy: "Work").count == 2)
 
         let pendingLabel = try #require(upcomingRows[1].accessibilityLabel())
         #expect(pendingLabel.contains(String(localized: "Pending")))
         #expect(pendingLabel.contains("Tomorrow Saturday 21 November"))
+        #expect(!pendingLabel.contains(String(localized: "Video call")))
         #expect(pendingLabel.contains("Personal"))
+
+        let off = items(
+            [],
+            now: date(calendar, 2026, 11, 20, 12),
+            isUpcomingExpanded: true,
+            namesCalendar: false,
+            upcomingDays: [group]
+        ).compactMap { $0.view as? UpcomingEventMenuItemView }
+        #expect(off.allSatisfy { $0.frame.height == 28 && $0.displayedCalendarTitle == nil })
     }
 
     @Test func partsClosuresDoNotStronglyRetainTarget() throws {
@@ -1032,7 +1098,8 @@ import Testing
         #expect(built.leading[1] === built.earlierDisclosure[0])
 
         let full = built.items(limit: DayEventMenuItems.maxShownEvents)
-        // Expected order: header, earlierDisclosure, 8 upcoming rows, 2 more events, separator, Upcoming, Market
+        // Expected order: header, earlierDisclosure, 8 upcoming rows, 2 more events, separator, Upcoming, UpcomingDayHeaderView, Market
+        #expect(full.count == 15)
         #expect(full[0] === built.header)
         #expect(full[1] === built.earlierDisclosure[0])
         for index in 2..<10 {
@@ -1041,8 +1108,9 @@ import Testing
         #expect(full[10].title == DayAgendaLogic.moreLabel(count: 2))
         #expect(full[11].isSeparatorItem)
         #expect(full[12] === built.upcomingDisclosure)
-        #expect(full[13].view is UpcomingEventMenuItemView)
-        #expect((full[13].representedObject as? CalendarEvent)?.title == "Market")
+        #expect(full[13].view is UpcomingDayHeaderView)
+        #expect(full[14].view is UpcomingEventMenuItemView)
+        #expect((full[14].representedObject as? CalendarEvent)?.title == "Market")
     }
 
     @Test func earlierAndNoMoreEventsTodayPrecedesUpcomingSection() {
@@ -1055,14 +1123,15 @@ import Testing
         )
         let menu = items([meeting(9, title: "Morning Sync")], now: now, upcomingDays: [upcomingGroup])
 
-        #expect(menu.count == 6)
+        #expect(menu.count == 7)
         #expect(menu[0].view is MenuDayHeaderView)
         #expect(menu[1].view is MenuDisclosureItemView)
         #expect(menu[2].title == String(localized: "No more events today"))
         #expect(menu[3].isSeparatorItem)
         #expect(menu[4].view is MenuDisclosureItemView)
-        #expect(menu[5].view is UpcomingEventMenuItemView)
-        #expect((menu[5].representedObject as? CalendarEvent)?.title == "Market")
+        #expect(menu[5].view is UpcomingDayHeaderView)
+        #expect(menu[6].view is UpcomingEventMenuItemView)
+        #expect((menu[6].representedObject as? CalendarEvent)?.title == "Market")
     }
 
     @Test func screenFittingKeepsEarlierImmediatelyAfterHeaderBeforeTrimmedRows() throws {
@@ -1087,7 +1156,7 @@ import Testing
         #expect(trimmedToZero[2].title == DayAgendaLogic.moreLabel(count: 4))
     }
 
-    @Test func upcomingTitlePillAndDividerStayDynamicAcrossDarkAndLightAppearances() throws {
+    @Test func upcomingDayHeaderRuleAndRowStayDynamicAcrossDarkAndLightAppearances() throws {
         let dark = try #require(NSAppearance(named: .darkAqua))
         let light = try #require(NSAppearance(named: .aqua))
         let base = event(date(calendar, 2026, 11, 21, 11), date(calendar, 2026, 11, 21, 12), title: "Market")
@@ -1097,8 +1166,9 @@ import Testing
             createdView = UpcomingEventMenuItemView(
                 event: base,
                 dayLabel: "Tomorrow Saturday 21 November",
-                weekdayTag: "Sat",
-                timeText: "11:00 – 12:00",
+                timeText: "11:00",
+                spokenTimeText: "11:00 – 12:00",
+                venueText: "Atrium",
                 namesCalendar: false,
                 width: 296,
                 onOpenEvent: { _ in }
@@ -1125,18 +1195,19 @@ import Testing
         #expect(darkSRGB.greenComponent > 0.8)
         #expect(darkSRGB.blueComponent > 0.8)
 
-        let lightPillFill = try srgb(view.weekdayPillFillColor, in: light)
-        let darkPillFill = try srgb(view.weekdayPillFillColor, in: dark)
-        #expect(lightPillFill.redComponent < 0.1 && abs(lightPillFill.alphaComponent - 0.055) < 0.01)
-        #expect(darkPillFill.redComponent > 0.9 && abs(darkPillFill.alphaComponent - 0.08) < 0.01)
+        let tickColor = try #require(view.separatorTickColor)
+        let lightTick = try srgb(tickColor, in: light)
+        let darkTick = try srgb(tickColor, in: dark)
+        #expect(lightTick.redComponent < 0.1 && abs(lightTick.alphaComponent - 0.15) < 0.01)
+        #expect(darkTick.redComponent > 0.9 && abs(darkTick.alphaComponent - 0.16) < 0.01)
 
-        let lightDivider = try srgb(UpcomingDayDividerView.dividerRuleColor, in: light)
-        let darkDivider = try srgb(UpcomingDayDividerView.dividerRuleColor, in: dark)
-        #expect(lightDivider.redComponent < 0.1 && abs(lightDivider.alphaComponent - 0.065) < 0.01)
-        #expect(darkDivider.redComponent > 0.9 && abs(darkDivider.alphaComponent - 0.075) < 0.01)
+        let lightRule = try srgb(UpcomingDayHeaderView.ruleColor, in: light)
+        let darkRule = try srgb(UpcomingDayHeaderView.ruleColor, in: dark)
+        #expect(lightRule.redComponent < 0.1 && abs(lightRule.alphaComponent - 0.08) < 0.01)
+        #expect(darkRule.redComponent > 0.9 && abs(darkRule.alphaComponent - 0.09) < 0.01)
     }
 
-    @Test func upcomingRowGeometryWeekdayPillFullTimeVideoIconAndUntrustedURLGating() throws {
+    @Test func upcomingRowGeometryColorBarAndWidthBudget() throws {
         let zoomURL = try #require(URL(string: "https://us02web.zoom.us/j/81234567890"))
         let accepted = CalendarEvent(
             calendarItemIdentifier: "acc",
@@ -1156,8 +1227,8 @@ import Testing
             let row = UpcomingEventMenuItemView(
                 event: accepted,
                 dayLabel: "Saturday 21 November",
-                weekdayTag: "Sat",
-                timeText: "09:30 – 10:30",
+                timeText: "09:30",
+                spokenTimeText: "09:30 – 10:30",
                 venueText: "Room 4.02",
                 namesCalendar: false,
                 width: width,
@@ -1165,25 +1236,35 @@ import Testing
             )
             row.layoutSubtreeIfNeeded()
 
-            #expect(row.frame.height == 38)
-            #expect(row.pillCornerRadius == 9)
+            #expect(row.frame.height == 28)
+            #expect(row.pillCornerRadius == 8)
             #expect(abs(row.colorBarFrame.minX - 14) <= 0.5)
-            #expect(abs(row.colorBarFrame.width - 3) <= 0.5)
+            #expect(abs(row.colorBarFrame.width - 2.5) <= 0.5)
             #expect(abs(row.colorBarFrame.minY - 6) <= 0.5)
-            #expect(abs(row.colorBarFrame.height - 26) <= 0.5)
+            #expect(abs(row.colorBarFrame.height - 16) <= 0.5)
             #expect(abs(row.titleLabelFrameInSelf.minX - 25) <= 0.5)
-            #expect(abs(row.weekdayPillFrameInSelf.maxX - (width - 14)) <= 0.5)
-            #expect(row.weekdayPillFrameInSelf.width >= 27.5)
-            #expect(row.weekdayPillFrameInSelf.minX >= row.titleLabelFrameInSelf.maxX + 5.5)
-            #expect(abs(row.timeLabelFrameInSelf.minX - 25) <= 0.5)
+            #expect(abs(row.timeLabelFrameInSelf.maxX - (width - 14)) <= 0.5)
             #expect(row.hasVideoIcon)
             let videoFrame = try #require(row.videoIconFrameInSelf)
-            let venueFrame = try #require(row.venueLabelFrameInSelf)
-            #expect(videoFrame.minX > row.timeLabelFrameInSelf.maxX)
-            #expect(venueFrame.minX > videoFrame.maxX)
-            #expect(venueFrame.maxX <= width - 14 + 0.5)
+            #expect(videoFrame.minX >= row.titleLabelFrameInSelf.maxX - 0.5)
             #expect(row.subviews.allSatisfy { !($0 is NSButton) })
             #expect(row.renderedBadgeTitles.isEmpty)
+
+            if width >= 294 {
+                #expect(row.hasSeparatorTick)
+                let tickFrame = try #require(row.separatorTickFrameInSelf)
+                let venueFrame = try #require(row.venueLabelFrameInSelf)
+                #expect(abs(tickFrame.width - 1) <= 0.25)
+                #expect(abs(tickFrame.height - 10) <= 0.25)
+                #expect(venueFrame.minX > videoFrame.maxX)
+                #expect(tickFrame.minX > venueFrame.maxX)
+                #expect(row.timeLabelFrameInSelf.minX > tickFrame.maxX)
+            } else {
+                // At 210 pt with video icon, availableForTitleTextAndLoc = 102 < 120 so venue & tick omit cleanly.
+                #expect(!row.hasSeparatorTick)
+                #expect(row.venueLabelFrameInSelf == nil)
+                #expect(row.timeLabelFrameInSelf.minX >= videoFrame.maxX + 7.5)
+            }
         }
 
         // Untrusted http:// location via EventRecord -> CalendarEvent renders neither video.fill nor raw URL.
@@ -1206,14 +1287,15 @@ import Testing
         let untrustedRow = UpcomingEventMenuItemView(
             event: untrustedEvent,
             dayLabel: "Saturday 21 November",
-            weekdayTag: "Sat",
-            timeText: EventLayout.timeText(for: untrustedEvent, on: date(calendar, 2026, 11, 21), calendar: calendar),
+            timeText: DayAgendaLogic.compactStartTimeText(for: untrustedEvent, on: date(calendar, 2026, 11, 21), calendar: calendar),
+            spokenTimeText: EventLayout.timeText(for: untrustedEvent, on: date(calendar, 2026, 11, 21), calendar: calendar),
             venueText: DayAgendaLogic.upcomingVenueText(for: untrustedEvent),
             namesCalendar: false,
             width: 294,
             onOpenEvent: { _ in }
         )
         #expect(!untrustedRow.hasVideoIcon)
+        #expect(!untrustedRow.hasSeparatorTick)
         #expect(untrustedRow.venueText == nil)
         #expect(untrustedRow.venueLabelFrameInSelf == nil)
 
@@ -1233,17 +1315,215 @@ import Testing
         let zoomRow = UpcomingEventMenuItemView(
             event: zoomTitled,
             dayLabel: "Saturday 21 November",
-            weekdayTag: "Sat",
-            timeText: "16:00 – 17:00",
+            timeText: "16:00",
+            spokenTimeText: "16:00 – 17:00",
             venueText: DayAgendaLogic.upcomingVenueText(for: zoomTitled),
             namesCalendar: false,
             width: 294,
             onOpenEvent: { _ in }
         )
         #expect(zoomRow.hasVideoIcon)
+        #expect(!zoomRow.hasSeparatorTick)
         #expect(zoomRow.venueText == nil)
         #expect(zoomRow.venueLabelFrameInSelf == nil)
+        #expect(zoomRow.accessibilityLabel()?.contains(String(localized: "Video call")) == true)
         #expect(zoomRow.accessibilityLabel()?.contains("Work") == true)
+    }
+
+    @Test func upcomingRowStatusSofteningBadgeAndVideoCueGating() throws {
+        let zoomURL = try #require(URL(string: "https://zoom.us/j/123456789"))
+        let baseStart = date(calendar, 2026, 11, 21, 12, 30)
+        func makeEvent(participation: ParticipationStatus, meetingURL: URL? = nil) -> CalendarEvent {
+            CalendarEvent(
+                calendarItemIdentifier: "ev-\(participation)",
+                calendarID: "cal",
+                calendarTitle: "Work",
+                title: "Lunch with Alex",
+                start: baseStart,
+                end: baseStart.addingTimeInterval(3600),
+                isAllDay: false,
+                location: "Dishoom Soho",
+                color: CGColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1),
+                participation: participation,
+                meetingURL: meetingURL
+            )
+        }
+
+        let confirmed = UpcomingEventMenuItemView(
+            event: makeEvent(participation: .accepted),
+            dayLabel: "Saturday 21 November",
+            timeText: "12:30",
+            venueText: "Dishoom Soho",
+            namesCalendar: false,
+            width: 294,
+            onOpenEvent: { _ in }
+        )
+        #expect(confirmed.titleFont?.pointSize == 12)
+        #expect(confirmed.titleFont == NSFont.systemFont(ofSize: 12, weight: .medium))
+        #expect(confirmed.renderedBadgeTitles.isEmpty)
+
+        for status in [ParticipationStatus.tentative, .pending] {
+            let rowWithoutVideo = UpcomingEventMenuItemView(
+                event: makeEvent(participation: status, meetingURL: nil),
+                dayLabel: "Saturday 21 November",
+                timeText: "12:30",
+                venueText: "Dishoom Soho",
+                namesCalendar: false,
+                width: 294,
+                onOpenEvent: { _ in }
+            )
+            #expect(rowWithoutVideo.titleFont == NSFont.systemFont(ofSize: 12, weight: .regular))
+            #expect(rowWithoutVideo.renderedBadgeTitles == [status == .tentative ? String(localized: "Tentative") : String(localized: "Pending")])
+            #expect(!rowWithoutVideo.hasVideoIcon)
+            #expect(rowWithoutVideo.hasSeparatorTick)
+            #expect(rowWithoutVideo.subviews.allSatisfy { !($0 is NSButton) })
+            #expect(!rowWithoutVideo.renderedBadgeTitles.contains(String(localized: "Now")))
+
+            let wideWithVideo = UpcomingEventMenuItemView(
+                event: makeEvent(participation: status, meetingURL: zoomURL),
+                dayLabel: "Saturday 21 November",
+                timeText: "12:30",
+                venueText: "Dishoom Soho",
+                namesCalendar: false,
+                width: 316,
+                onOpenEvent: { _ in }
+            )
+            #expect(wideWithVideo.renderedBadgeTitles == [status == .tentative ? String(localized: "Tentative") : String(localized: "Pending")])
+            #expect(wideWithVideo.hasVideoIcon)
+            #expect(wideWithVideo.hasSeparatorTick)
+        }
+
+        // At 210 pt with "09:30", badge renders; with long "Until 11:45 PM", badge omits cleanly while keeping VoiceOver & bar alpha.
+        let narrowNormal = UpcomingEventMenuItemView(
+            event: makeEvent(participation: .tentative, meetingURL: zoomURL),
+            dayLabel: "Saturday 21 November",
+            timeText: "09:30",
+            venueText: "Dishoom Soho",
+            namesCalendar: false,
+            width: 210,
+            onOpenEvent: { _ in }
+        )
+        #expect(narrowNormal.renderedBadgeTitles == [String(localized: "Tentative")])
+
+        let narrowLongTime = UpcomingEventMenuItemView(
+            event: makeEvent(participation: .tentative, meetingURL: zoomURL),
+            dayLabel: "Saturday 21 November",
+            timeText: "Until 11:45 PM",
+            venueText: "Dishoom Soho",
+            namesCalendar: false,
+            width: 210,
+            onOpenEvent: { _ in }
+        )
+        narrowLongTime.layoutSubtreeIfNeeded()
+        #expect(narrowLongTime.renderedBadgeTitles.isEmpty)
+        #expect(narrowLongTime.hasVideoIcon)
+        #expect(narrowLongTime.statusBadgeTitle == String(localized: "Tentative"))
+        #expect(narrowLongTime.accessibilityLabel()?.contains(String(localized: "Tentative")) == true)
+        #expect(narrowLongTime.titleLabelFrameInSelf.width >= 40)
+    }
+
+    @Test func upcomingDayHeaderTwoToneAttributesKernAndHairlineRule() throws {
+        let tomorrowTitle = "Tomorrow 21 Nov"
+        let first = UpcomingDayHeaderView(
+            full: tomorrowTitle,
+            emphasizedRange: tomorrowTitle.range(of: "Tomorrow"),
+            width: 294,
+            isFirst: true
+        )
+        first.layoutSubtreeIfNeeded()
+        #expect(first.frame.height == 20)
+        #expect(first.labelFrameInSelf.minX == 14)
+        #expect(first.labelFrameInSelf.minY >= 2.5)
+        #expect(first.labelFrameInSelf.maxY <= 17.5)
+        #expect(abs((first.ruleFrameInSelf.minX - first.labelFrameInSelf.maxX) - 7) <= 0.5)
+        #expect(abs(first.ruleFrameInSelf.maxX - (294 - 14)) <= 0.5)
+        #expect(abs(first.ruleFrameInSelf.height - 1) <= 0.25)
+
+        let attr = first.displayedAttributedString
+        let prefixFont = try #require(attr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        let prefixColor = try #require(attr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
+        let dateFont = try #require(attr.attribute(.font, at: attr.length - 1, effectiveRange: nil) as? NSFont)
+        let dateColor = try #require(attr.attribute(.foregroundColor, at: attr.length - 1, effectiveRange: nil) as? NSColor)
+        let spaceKern = try #require(attr.attribute(.kern, at: "Tomorrow".count, effectiveRange: nil) as? CGFloat)
+        #expect(prefixFont == NSFont.systemFont(ofSize: 11, weight: .semibold))
+        #expect(prefixColor == .secondaryLabelColor)
+        #expect(dateFont == NSFont.systemFont(ofSize: 11, weight: .regular))
+        #expect(dateColor == .tertiaryLabelColor)
+        #expect(spaceKern == 0.75)
+
+        let usDate = "Sunday, Nov 22"
+        let subsequent = UpcomingDayHeaderView(
+            full: usDate,
+            emphasizedRange: usDate.range(of: "Sunday"),
+            width: 294,
+            isFirst: false
+        )
+        subsequent.layoutSubtreeIfNeeded()
+        #expect(subsequent.frame.height == 24)
+        #expect(subsequent.labelFrameInSelf.minY >= 6.5)
+        #expect(subsequent.labelFrameInSelf.maxY <= 21.5)
+        let commaKern = subsequent.displayedAttributedString.attribute(.kern, at: "Sunday".count, effectiveRange: nil)
+        #expect(commaKern == nil)
+    }
+
+    @Test func upcomingDayHeaderAccessibilityAndRTLLayoutAndTallArabicFraming() throws {
+        let width: CGFloat = 294
+        let arabicTitle = "الخميس ٢٦ نوفمبر ٢٠٢٦"
+        let header = UpcomingDayHeaderView(
+            full: arabicTitle,
+            emphasizedRange: arabicTitle.range(of: "الخميس"),
+            width: width,
+            isFirst: true
+        )
+        #expect(header.isAccessibilityElement())
+        #expect(header.accessibilityRole() == .staticText)
+        #expect(header.accessibilityLabel() == arabicTitle)
+        #expect(header.accessibilityChildren()?.isEmpty == true)
+
+        header.userInterfaceLayoutDirection = .rightToLeft
+        header.layoutSubtreeIfNeeded()
+        #expect(abs(header.labelFrameInSelf.maxX - (width - 14)) <= 0.5)
+        #expect(abs(header.ruleFrameInSelf.minX - 14) <= 0.5)
+        #expect(abs((header.labelFrameInSelf.minX - header.ruleFrameInSelf.maxX) - 7) <= 0.5)
+        #expect(header.labelFrameInSelf.minY >= -0.5)
+        #expect(header.labelFrameInSelf.maxY <= header.frame.height + 0.5)
+
+        let subsequentArabic = UpcomingDayHeaderView(
+            full: arabicTitle,
+            emphasizedRange: arabicTitle.range(of: "الخميس"),
+            width: width,
+            isFirst: false
+        )
+        subsequentArabic.userInterfaceLayoutDirection = .rightToLeft
+        subsequentArabic.layoutSubtreeIfNeeded()
+        #expect(subsequentArabic.labelFrameInSelf.minY >= -0.5)
+        #expect(subsequentArabic.labelFrameInSelf.maxY <= subsequentArabic.frame.height + 0.5)
+        #expect(subsequentArabic.fittingSize.width <= width + 0.5)
+
+        let arabicEvent = event(
+            date(calendar, 2026, 11, 26, 10, 0),
+            date(calendar, 2026, 11, 26, 11, 0),
+            title: "مراجعة المشروع الأسبوعية"
+        )
+        let arabicRow = UpcomingEventMenuItemView(
+            event: arabicEvent,
+            dayLabel: arabicTitle,
+            timeText: "10:00",
+            venueText: "القاعة الرئيسية",
+            namesCalendar: true,
+            width: width,
+            onOpenEvent: { _ in }
+        )
+        arabicRow.userInterfaceLayoutDirection = .rightToLeft
+        arabicRow.layoutSubtreeIfNeeded()
+        #expect(arabicRow.fittingSize.width <= width + 0.5)
+        for descendant in allDescendants(of: arabicRow) {
+            let frameInRow = arabicRow.convert(descendant.bounds, from: descendant)
+            #expect(frameInRow.minX >= -0.5)
+            #expect(frameInRow.maxX <= width + 0.5)
+            #expect(frameInRow.minY >= -0.5)
+            #expect(frameInRow.maxY <= arabicRow.frame.height + 0.5)
+        }
     }
 
     @MainActor
@@ -1258,7 +1538,8 @@ import Testing
 
         for width in [CGFloat(210), CGFloat(294), CGFloat(316)] {
             let header = MenuDayHeaderView(full: longTitle, emphasizedRange: nil, width: width)
-            let divider = UpcomingDayDividerView(width: width)
+            let upcomingHeaderFirst = UpcomingDayHeaderView(full: longTitle, emphasizedRange: nil, width: width, isFirst: true)
+            let upcomingHeaderNext = UpcomingDayHeaderView(full: longTitle, emphasizedRange: nil, width: width, isFirst: false)
             let disclosure = MenuDisclosureItemView(
                 title: longTitle,
                 detailWhenCollapsed: longLocation,
@@ -1279,15 +1560,15 @@ import Testing
             let upcomingRow = UpcomingEventMenuItemView(
                 event: base,
                 dayLabel: "Saturday 21 November",
-                weekdayTag: "Sat",
-                timeText: "09:30 – 10:30",
+                timeText: "09:30",
+                spokenTimeText: "09:30 – 10:30",
                 venueText: longLocation,
                 namesCalendar: true,
                 width: width,
                 onOpenEvent: { _ in }
             )
 
-            let views: [NSView] = [header, divider, disclosure, eventRow, upcomingRow]
+            let views: [NSView] = [header, upcomingHeaderFirst, upcomingHeaderNext, disclosure, eventRow, upcomingRow]
             for view in views {
                 view.layoutSubtreeIfNeeded()
                 #expect(view.fittingSize.width <= width + 0.5)
@@ -1410,7 +1691,7 @@ import Testing
         allDescendants(of: view).compactMap { $0 as? NSTextField }
     }
 
-    @Test func goldenAgendaOrderAndConcept5Contract() throws {
+    @Test func goldenAgendaOrderAndConcept3Contract() throws {
         let now = date(calendar, 2026, 11, 20, 12, 15)
         let today = calendar.startOfDay(for: now)
         let tomorrow = date(calendar, 2026, 11, 21)
@@ -1493,14 +1774,14 @@ import Testing
         #expect(collapsedUpcoming.displayedTitleString == expectedUpcomingLabel)
         #expect(collapsedUpcoming.displayedTitleString.contains(" · "))
 
-        // Expanded state (no day subheaders; inset 5 pt divider between Tomorrow and Monday)
+        // Expanded state (Concept 3 two-tone hairline-ruled day headers + single-row 28 pt upcoming rows)
         let expanded = items(
             [earlier1, earlier2, liveNow, laterToday],
             now: now,
             isUpcomingExpanded: true,
             upcomingDays: [tomorrowGroup, mondayGroup]
         )
-        #expect(expanded.count == 10)
+        #expect(expanded.count == 11)
         #expect(expanded[0].view is MenuDayHeaderView)
         #expect(expanded[1].view is MenuDisclosureItemView)
         #expect((expanded[2].view as? EventMenuItemView)?.event.title == "Live Sync")
@@ -1511,26 +1792,30 @@ import Testing
         #expect(expandedUpcoming.displayedTitleString == expectedUpcomingLabel)
         #expect(expandedUpcoming.displayedTitleString.contains(" · "))
 
-        #expect((expanded[6].view as? UpcomingEventMenuItemView)?.event.title == "Tomorrow Briefing")
-        let divider = try #require(expanded[7].view as? UpcomingDayDividerView)
-        #expect(divider.frame.height == 5)
-        #expect(!expanded[7].isEnabled)
-        #expect((expanded[8].view as? UpcomingEventMenuItemView)?.event.title == "Design Sync")
-        #expect((expanded[9].view as? UpcomingEventMenuItemView)?.event.title == "Roadmap Review")
+        let firstHeader = try #require(expanded[6].view as? UpcomingDayHeaderView)
+        #expect(firstHeader.frame.height == 20)
+        #expect(!expanded[6].isEnabled)
+        #expect((expanded[7].view as? UpcomingEventMenuItemView)?.event.title == "Tomorrow Briefing")
 
-        for rowIndex in [6, 8, 9] {
+        let secondHeader = try #require(expanded[8].view as? UpcomingDayHeaderView)
+        #expect(secondHeader.frame.height == 24)
+        #expect(!expanded[8].isEnabled)
+        #expect((expanded[9].view as? UpcomingEventMenuItemView)?.event.title == "Design Sync")
+        #expect((expanded[10].view as? UpcomingEventMenuItemView)?.event.title == "Roadmap Review")
+
+        for rowIndex in [7, 9, 10] {
             let upcomingRow = try #require(expanded[rowIndex].view as? UpcomingEventMenuItemView)
             upcomingRow.layoutSubtreeIfNeeded()
-            #expect(upcomingRow.frame.height == 38)
+            #expect(upcomingRow.frame.height == 28)
             #expect(upcomingRow.subviews.allSatisfy { !($0 is NSButton) })
             let venueFrame = try #require(upcomingRow.venueLabelFrameInSelf)
+            let tickFrame = try #require(upcomingRow.separatorTickFrameInSelf)
             let titleFrame = upcomingRow.titleLabelFrameInSelf
-            let pillFrame = upcomingRow.weekdayPillFrameInSelf
             let timeFrame = upcomingRow.timeLabelFrameInSelf
-            #expect(titleFrame.maxX < pillFrame.minX)
-            #expect(abs(pillFrame.maxX - (296 - 14)) <= 0.5)
-            #expect(timeFrame.maxX < venueFrame.minX)
-            #expect(venueFrame.maxX <= 296 - 14 + 0.5)
+            #expect(titleFrame.maxX < venueFrame.minX)
+            #expect(venueFrame.maxX < tickFrame.minX)
+            #expect(tickFrame.maxX < timeFrame.minX)
+            #expect(abs(timeFrame.maxX - (296 - 14)) <= 0.5)
         }
     }
 
@@ -1580,11 +1865,28 @@ import Testing
             color: CGColor(srgbRed: 0.2, green: 0.7, blue: 0.4, alpha: 1),
             meetingURL: joinURL
         )
+        let tentativeUpcomingEvent = CalendarEvent(
+            calendarItemIdentifier: "up-tent",
+            calendarID: "work",
+            calendarTitle: "Work",
+            title: "Tentative Planning",
+            start: date(calendar, 2026, 11, 21, 14, 0),
+            end: date(calendar, 2026, 11, 21, 15, 0),
+            isAllDay: false,
+            location: nil,
+            color: CGColor(srgbRed: 0.9, green: 0.5, blue: 0.1, alpha: 1),
+            participation: .tentative
+        )
 
         let header = MenuDayHeaderView(full: "Today Friday 20 November", emphasizedRange: "Today Friday 20 November".range(of: "Today"), width: width)
         let sectionDisclosure = MenuDisclosureItemView(title: "Upcoming", detailWhenCollapsed: " · 3 this week", style: .section, width: width) { _ in }
         let earlierDisclosure = MenuDisclosureItemView(title: "2 earlier events", style: .subordinate, width: width) { _ in }
-        let divider = UpcomingDayDividerView(width: width)
+        let upcomingHeader = UpcomingDayHeaderView(
+            full: "Tomorrow 21 Nov",
+            emphasizedRange: "Tomorrow 21 Nov".range(of: "Tomorrow"),
+            width: width,
+            isFirst: true
+        )
         let liveRow = EventMenuItemView(
             event: liveEvent,
             displayTitle: liveEvent.title,
@@ -1618,16 +1920,26 @@ import Testing
         let upcomingRow = UpcomingEventMenuItemView(
             event: upcomingEvent,
             dayLabel: "Tomorrow Saturday 21 November",
-            weekdayTag: "Sat",
-            timeText: "10:00 – 11:00",
+            timeText: "10:00",
+            spokenTimeText: "10:00 – 11:00",
             venueText: "Atrium",
             namesCalendar: true,
             width: width,
             onOpenEvent: { _ in }
         )
+        let tentativeUpcomingRow = UpcomingEventMenuItemView(
+            event: tentativeUpcomingEvent,
+            dayLabel: "Tomorrow Saturday 21 November",
+            timeText: "14:00",
+            spokenTimeText: "14:00 – 15:00",
+            venueText: nil,
+            namesCalendar: false,
+            width: width,
+            onOpenEvent: { _ in }
+        )
 
         let rows: [NSView] = [
-            header, sectionDisclosure, earlierDisclosure, divider, liveRow, tentativeRow, pastRow, upcomingRow,
+            header, sectionDisclosure, earlierDisclosure, upcomingHeader, liveRow, tentativeRow, pastRow, upcomingRow, tentativeUpcomingRow,
         ]
         var totalHeight: CGFloat = 12
         for row in rows {
@@ -1656,9 +1968,11 @@ import Testing
         ]
 
         var primaryContrastByAppearance: [NSAppearance.Name: CGFloat] = [:]
+        var upcomingTitleContrastByAppearance: [NSAppearance.Name: CGFloat] = [:]
+        var tentativeTitleContrastByAppearance: [NSAppearance.Name: CGFloat] = [:]
         var tertiaryContrastByAppearance: [NSAppearance.Name: CGFloat] = [:]
-        var pillBorderContrastByAppearance: [NSAppearance.Name: CGFloat] = [:]
-        var dividerContrastByAppearance: [NSAppearance.Name: CGFloat] = [:]
+        var tickContrastByAppearance: [NSAppearance.Name: CGFloat] = [:]
+        var ruleContrastByAppearance: [NSAppearance.Name: CGFloat] = [:]
 
         for mode in modes {
             let appearance = try #require(NSAppearance(named: mode.name))
@@ -1704,6 +2018,14 @@ import Testing
             )
             #expect(try contrastRatio(earlierColor, over: bgSample, appearance: appearance) >= 1.4)
 
+            // Concept 3 UpcomingDayHeaderView: weekday >= 3.0, date >= 1.4, hairline rule
+            let upHeaderField = try #require(allTextFields(in: upcomingHeader).first)
+            let upHeaderAttr = upHeaderField.attributedStringValue
+            let upWeekdayColor = try #require(upHeaderAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
+            let upDateColor = try #require(upHeaderAttr.attribute(.foregroundColor, at: upHeaderAttr.length - 1, effectiveRange: nil) as? NSColor)
+            #expect(try contrastRatio(upWeekdayColor, over: bgSample, appearance: appearance) >= 3.0)
+            #expect(try contrastRatio(upDateColor, over: bgSample, appearance: appearance) >= 1.4)
+
             // Live event row + Now badge
             let liveFields = allTextFields(in: liveRow)
             let liveTitleField = try #require(liveFields.first { $0.stringValue == "Live Standup" })
@@ -1731,48 +2053,53 @@ import Testing
             #expect(try contrastRatio(try #require(pastTitleField.textColor), over: bgSample, appearance: appearance) >= 3.0)
             #expect(try contrastRatio(try #require(pastSubtitleField.textColor), over: bgSample, appearance: appearance) >= 1.4)
 
-            // Upcoming row: title, weekday pill, time, dot, venue, calendar
+            // Upcoming row (confirmed): title, time, venue, calendar, tick
             let upcomingFields = allTextFields(in: upcomingRow)
             let upcomingTitleField = try #require(upcomingFields.first { $0.stringValue == "Planning" })
-            let upcomingPillField = try #require(upcomingFields.first { $0.stringValue == "Sat" })
-            let upcomingTimeField = try #require(upcomingFields.first { $0.stringValue == "10:00 – 11:00" })
-            let upcomingDotField = try #require(upcomingFields.first { $0.stringValue == "·" })
+            let upcomingTimeField = try #require(upcomingFields.first { $0.stringValue == "10:00" })
             let upcomingVenueField = try #require(upcomingFields.first { $0.stringValue == "Atrium" })
             let upcomingCalField = try #require(upcomingFields.first { $0.stringValue == "Work" })
 
-            #expect(try contrastRatio(try #require(upcomingTitleField.textColor), over: bgSample, appearance: appearance) >= 4.5)
+            let upcomingTitleContrast = try contrastRatio(try #require(upcomingTitleField.textColor), over: bgSample, appearance: appearance)
+            #expect(upcomingTitleContrast >= 4.5, "\(mode.name.rawValue) upcoming title contrast \(upcomingTitleContrast)")
+            upcomingTitleContrastByAppearance[mode.name] = upcomingTitleContrast
             #expect(try contrastRatio(try #require(upcomingTimeField.textColor), over: bgSample, appearance: appearance) >= 3.0)
-            #expect(try contrastRatio(try #require(upcomingVenueField.textColor), over: bgSample, appearance: appearance) >= 3.0)
+            #expect(try contrastRatio(try #require(upcomingVenueField.textColor), over: bgSample, appearance: appearance) >= 1.4)
 
-            let pillBg = try compositedSRGB(upcomingRow.weekdayPillFillColor, over: bgSample, appearance: appearance)
-            let pillTextContrast = try contrastRatio(try #require(upcomingPillField.textColor), over: pillBg, appearance: appearance)
-            // `.vibrantDark` translucent `.secondaryLabelColor` over `white @ 0.08` measures ~2.76:1.
-            let pillMinContrast: CGFloat = mode.name == .vibrantDark ? 2.7 : 2.8
-            #expect(pillTextContrast >= pillMinContrast, "\(mode.name.rawValue) weekday pill contrast \(pillTextContrast)")
-
-            let dotContrast = try contrastRatio(try #require(upcomingDotField.textColor), over: bgSample, appearance: appearance)
             let calContrast = try contrastRatio(try #require(upcomingCalField.textColor), over: bgSample, appearance: appearance)
-            #expect(dotContrast >= 1.4)
             #expect(calContrast >= 1.4)
             tertiaryContrastByAppearance[mode.name] = calContrast
 
-            pillBorderContrastByAppearance[mode.name] = try contrastRatio(
-                upcomingRow.weekdayPillBorderColor, over: bgSample, appearance: appearance
+            // Tentative upcoming row: softened title >= 4.5, time >= 3.0
+            let tentativeUpcomingFields = allTextFields(in: tentativeUpcomingRow)
+            let tentativeUpTitleField = try #require(tentativeUpcomingFields.first { $0.stringValue == "Tentative Planning" })
+            let tentativeUpTimeField = try #require(tentativeUpcomingFields.first { $0.stringValue == "14:00" })
+            let tentativeUpTitleContrast = try contrastRatio(try #require(tentativeUpTitleField.textColor), over: bgSample, appearance: appearance)
+            #expect(tentativeUpTitleContrast >= 4.5, "\(mode.name.rawValue) tentative upcoming title contrast \(tentativeUpTitleContrast)")
+            tentativeTitleContrastByAppearance[mode.name] = tentativeUpTitleContrast
+            #expect(try contrastRatio(try #require(tentativeUpTimeField.textColor), over: bgSample, appearance: appearance) >= 3.0)
+
+            tickContrastByAppearance[mode.name] = try contrastRatio(
+                UpcomingEventMenuItemView.tickColor, over: bgSample, appearance: appearance
             )
-            dividerContrastByAppearance[mode.name] = try contrastRatio(
-                UpcomingDayDividerView.dividerRuleColor, over: bgSample, appearance: appearance
+            ruleContrastByAppearance[mode.name] = try contrastRatio(
+                UpcomingDayHeaderView.ruleColor, over: bgSample, appearance: appearance
             )
         }
 
         // High-contrast appearances must equal or exceed standard appearances.
         #expect((primaryContrastByAppearance[.accessibilityHighContrastAqua] ?? 0) >= (primaryContrastByAppearance[.aqua] ?? 0))
         #expect((primaryContrastByAppearance[.accessibilityHighContrastDarkAqua] ?? 0) >= (primaryContrastByAppearance[.darkAqua] ?? 0))
+        #expect((upcomingTitleContrastByAppearance[.accessibilityHighContrastAqua] ?? 0) >= (upcomingTitleContrastByAppearance[.aqua] ?? 0))
+        #expect((upcomingTitleContrastByAppearance[.accessibilityHighContrastDarkAqua] ?? 0) >= (upcomingTitleContrastByAppearance[.darkAqua] ?? 0))
+        #expect((tentativeTitleContrastByAppearance[.accessibilityHighContrastAqua] ?? 0) >= (tentativeTitleContrastByAppearance[.aqua] ?? 0))
+        #expect((tentativeTitleContrastByAppearance[.accessibilityHighContrastDarkAqua] ?? 0) >= (tentativeTitleContrastByAppearance[.darkAqua] ?? 0))
         #expect((tertiaryContrastByAppearance[.accessibilityHighContrastAqua] ?? 0) >= (tertiaryContrastByAppearance[.aqua] ?? 0))
         #expect((tertiaryContrastByAppearance[.accessibilityHighContrastDarkAqua] ?? 0) >= (tertiaryContrastByAppearance[.darkAqua] ?? 0))
-        #expect((pillBorderContrastByAppearance[.accessibilityHighContrastAqua] ?? 0) >= (pillBorderContrastByAppearance[.aqua] ?? 0))
-        #expect((pillBorderContrastByAppearance[.accessibilityHighContrastDarkAqua] ?? 0) >= (pillBorderContrastByAppearance[.darkAqua] ?? 0))
-        #expect((dividerContrastByAppearance[.accessibilityHighContrastAqua] ?? 0) >= (dividerContrastByAppearance[.aqua] ?? 0))
-        #expect((dividerContrastByAppearance[.accessibilityHighContrastDarkAqua] ?? 0) >= (dividerContrastByAppearance[.darkAqua] ?? 0))
+        #expect((tickContrastByAppearance[.accessibilityHighContrastAqua] ?? 0) >= (tickContrastByAppearance[.aqua] ?? 0))
+        #expect((tickContrastByAppearance[.accessibilityHighContrastDarkAqua] ?? 0) >= (tickContrastByAppearance[.darkAqua] ?? 0))
+        #expect((ruleContrastByAppearance[.accessibilityHighContrastAqua] ?? 0) >= (ruleContrastByAppearance[.aqua] ?? 0))
+        #expect((ruleContrastByAppearance[.accessibilityHighContrastDarkAqua] ?? 0) >= (ruleContrastByAppearance[.darkAqua] ?? 0))
     }
 
     @Test func pillHighlightDrawsNeutralGrayAndPreservesVividCalendarBarColor() throws {
@@ -2121,7 +2448,8 @@ import Testing
             )
 
             let header = MenuDayHeaderView(full: longTitle, emphasizedRange: nil, width: width)
-            let divider = UpcomingDayDividerView(width: width)
+            let upcomingHeaderFirst = UpcomingDayHeaderView(full: longTitle, emphasizedRange: nil, width: width, isFirst: true)
+            let upcomingHeaderNext = UpcomingDayHeaderView(full: longTitle, emphasizedRange: nil, width: width, isFirst: false)
             let disclosure = MenuDisclosureItemView(
                 title: longTitle,
                 detailWhenCollapsed: " · 99 this week",
@@ -2153,8 +2481,18 @@ import Testing
             let upcomingWithCalendar = UpcomingEventMenuItemView(
                 event: namedEvent,
                 dayLabel: "Saturday 21 November",
-                weekdayTag: "VeryLongSyntheticWeekdayTagName",
-                timeText: "09:30 – 10:30",
+                timeText: "09:30",
+                spokenTimeText: "09:30 – 10:30",
+                venueText: longLocation,
+                namesCalendar: true,
+                width: width,
+                onOpenEvent: { _ in }
+            )
+            let upcomingLongTime = UpcomingEventMenuItemView(
+                event: namedEvent,
+                dayLabel: "Saturday 21 November",
+                timeText: "Until 11:45 PM",
+                spokenTimeText: "Until 11:45 PM",
                 venueText: longLocation,
                 namesCalendar: true,
                 width: width,
@@ -2163,21 +2501,23 @@ import Testing
             let upcomingUnnamed = UpcomingEventMenuItemView(
                 event: unnamedEvent,
                 dayLabel: "Saturday 21 November",
-                weekdayTag: "الخميس",
-                timeText: "09:30 – 10:30",
+                timeText: "09:30",
+                spokenTimeText: "09:30 – 10:30",
                 venueText: longLocation,
                 namesCalendar: true,
                 width: width,
                 onOpenEvent: { _ in }
             )
 
-            #expect(upcomingWithCalendar.frame.height == 52)
+            #expect(upcomingWithCalendar.frame.height == 38)
             #expect(upcomingWithCalendar.displayedCalendarTitle == longCalendar)
-            #expect(upcomingUnnamed.frame.height == 38)
+            #expect(upcomingLongTime.frame.height == 38)
+            #expect(upcomingUnnamed.frame.height == 28)
             #expect(upcomingUnnamed.displayedCalendarTitle == nil)
 
             let views: [NSView] = [
-                header, divider, disclosure, liveJoinRow, tentativeRow, upcomingWithCalendar, upcomingUnnamed,
+                header, upcomingHeaderFirst, upcomingHeaderNext, disclosure, liveJoinRow, tentativeRow,
+                upcomingWithCalendar, upcomingLongTime, upcomingUnnamed,
             ]
             for view in views {
                 view.layoutSubtreeIfNeeded()
@@ -2187,22 +2527,34 @@ import Testing
                     let frameInRow = view.convert(descendant.bounds, from: descendant)
                     #expect(frameInRow.minX >= -0.5, "Subview overflowed left edge at width \(width): \(frameInRow)")
                     #expect(frameInRow.maxX <= width + 0.5, "Subview overflowed right edge at width \(width): \(frameInRow)")
+                    #expect(frameInRow.minY >= -0.5, "Subview overflowed top edge at width \(width): \(frameInRow)")
+                    #expect(frameInRow.maxY <= view.frame.height + 0.5, "Subview overflowed bottom edge at width \(width): \(frameInRow)")
                     #expect((descendant.layer?.borderWidth ?? 0) == 0)
                 }
             }
 
             if width >= 294 {
                 // Time label must remain intact at standard widths.
-                #expect(upcomingWithCalendar.timeLabelFrameInSelf.width >= 60)
+                #expect(upcomingWithCalendar.timeLabelFrameInSelf.width >= 31)
+                #expect(upcomingLongTime.timeLabelFrameInSelf.width >= 60)
+                #expect(upcomingWithCalendar.renderedBadgeTitles == [String(localized: "Tentative")])
             }
-            #expect(upcomingWithCalendar.weekdayPillFrameInSelf.width <= 56.5)
+            for upcomingView in [upcomingWithCalendar, upcomingLongTime, upcomingUnnamed] {
+                if let venueFrame = upcomingView.venueLabelFrameInSelf {
+                    let tickFrame = try #require(upcomingView.separatorTickFrameInSelf)
+                    #expect(upcomingView.titleLabelFrameInSelf.maxX < venueFrame.minX)
+                    #expect(venueFrame.maxX < tickFrame.minX)
+                    #expect(tickFrame.maxX < upcomingView.timeLabelFrameInSelf.minX)
+                } else {
+                    #expect(upcomingView.titleLabelFrameInSelf.maxX < upcomingView.timeLabelFrameInSelf.minX)
+                }
+            }
 
             let joinButton = try #require(liveJoinRow.joinButton)
             #expect(joinButton.frame.width > 0)
             #expect(joinButton.frame.maxX <= width)
             #expect(liveJoinRow.renderedBadgeTitles == [String(localized: "Now")])
             #expect(tentativeRow.renderedBadgeTitles == [String(localized: "Tentative")])
-            #expect(upcomingWithCalendar.renderedBadgeTitles == [String(localized: "Tentative")])
             #expect(upcomingUnnamed.renderedBadgeTitles.isEmpty)
         }
     }
@@ -2228,8 +2580,8 @@ import Testing
         let row = UpcomingEventMenuItemView(
             event: itemEvent,
             dayLabel: "Tomorrow Saturday 21 November",
-            weekdayTag: "Sat",
-            timeText: "14:00 – 15:00",
+            timeText: "14:00",
+            spokenTimeText: "14:00 – 15:00",
             venueText: "Atrium",
             namesCalendar: false,
             width: width,
@@ -2262,11 +2614,11 @@ import Testing
         #expect(row.accessibilityRole() == .button)
         #expect(row.accessibilityChildren()?.isEmpty == true)
         let label = try #require(row.accessibilityLabel())
-        #expect(label == "Design Review, \(String(localized: "Tentative")), Tomorrow Saturday 21 November, 14:00 – 15:00, Atrium, Work")
+        #expect(label == "Design Review, \(String(localized: "Tentative")), Tomorrow Saturday 21 November, 14:00 – 15:00, \(String(localized: "Video call")), Atrium, Work")
         #expect(row.accessibilityPerformPress())
         #expect(openedEvents.count == 2)
 
-        // Neutral gray pill highlight preserves vivid 3 pt bar saturation across Aqua & Dark Aqua.
+        // Neutral gray pill highlight preserves vivid 2.5 pt bar saturation across Aqua & Dark Aqua.
         let vividEvent = CalendarEvent(
             calendarItemIdentifier: "up-vivid",
             calendarID: "work",
@@ -2283,8 +2635,8 @@ import Testing
         let vividRow = UpcomingEventMenuItemView(
             event: vividEvent,
             dayLabel: "Tomorrow Saturday 21 November",
-            weekdayTag: "Sat",
-            timeText: "14:00 – 15:00",
+            timeText: "14:00",
+            spokenTimeText: "14:00 – 15:00",
             venueText: "Atrium",
             namesCalendar: false,
             width: width,
@@ -2320,12 +2672,12 @@ import Testing
             vividRow.setMenuHighlighted(false)
         }
 
-        // RTL flips leading bar/title to the right and weekday pill to the left.
+        // RTL flips leading bar/title/video to the right and time/tick/venue to the left.
         let rtlRow = UpcomingEventMenuItemView(
-            event: itemEvent,
+            event: vividEvent,
             dayLabel: "السبت ٢١ نوفمبر",
-            weekdayTag: "السبت",
-            timeText: "14:00 – 15:00",
+            timeText: "14:00",
+            spokenTimeText: "14:00 – 15:00",
             venueText: "Atrium",
             namesCalendar: false,
             width: width,
@@ -2334,26 +2686,44 @@ import Testing
         rtlRow.userInterfaceLayoutDirection = .rightToLeft
         rtlRow.layoutSubtreeIfNeeded()
         #expect(rtlRow.colorBarFrame.maxX > width - 20)
-        #expect(rtlRow.weekdayPillFrameInSelf.minX <= 14.5)
-        #expect(rtlRow.titleLabelFrameInSelf.minX > rtlRow.weekdayPillFrameInSelf.maxX)
+        #expect(rtlRow.timeLabelFrameInSelf.minX <= 14.5)
+        let rtlTick = try #require(rtlRow.separatorTickFrameInSelf)
+        let rtlVenue = try #require(rtlRow.venueLabelFrameInSelf)
+        #expect(rtlRow.timeLabelFrameInSelf.maxX < rtlTick.minX)
+        #expect(rtlTick.maxX < rtlVenue.minX)
+        #expect(rtlVenue.maxX < rtlRow.titleLabelFrameInSelf.minX)
 
-        // Full EventLayout.timeText formats render intact inside UpcomingEventMenuItemView.
+        // Both compact visual timeText ("All-day", "Until ...", "14:00") and VoiceOver spokenTimeText render cleanly.
         let nov21 = date(calendar, 2026, 11, 21)
+        let gbLocale = Locale(identifier: "en_GB")
         let multiDayAllDay = event(nov21, date(calendar, 2026, 11, 25), allDay: true, title: "Conference")
         let overnight = event(date(calendar, 2026, 11, 20, 22), date(calendar, 2026, 11, 21, 9, 30), title: "Overnight")
-        for sampleEvent in [multiDayAllDay, overnight] {
-            let expectedTime = EventLayout.timeText(for: sampleEvent, on: nov21, calendar: calendar)
+        let afternoon = event(date(calendar, 2026, 11, 21, 14, 0), date(calendar, 2026, 11, 21, 15, 0), title: "Workshop")
+        let overnightExpected = EventLayout.timeText(for: overnight, on: nov21, calendar: calendar, locale: gbLocale)
+        let afternoonExpected = EventLayout.timeText(for: afternoon, on: nov21, calendar: calendar, locale: gbLocale)
+        let timeExpectations: [(CalendarEvent, String, String)] = [
+            (multiDayAllDay, String(localized: "All-day"), EventLayout.timeText(for: multiDayAllDay, on: nov21, calendar: calendar, locale: gbLocale)),
+            (overnight, overnightExpected, overnightExpected),
+            (afternoon, "14:00", afternoonExpected),
+        ]
+        for (sampleEvent, expectedVisual, expectedSpoken) in timeExpectations {
+            let visualTime = DayAgendaLogic.compactStartTimeText(for: sampleEvent, on: nov21, calendar: calendar, locale: gbLocale)
+            let spokenTime = EventLayout.timeText(for: sampleEvent, on: nov21, calendar: calendar, locale: gbLocale)
+            #expect(visualTime == expectedVisual)
+            #expect(spokenTime == expectedSpoken)
             let timeRow = UpcomingEventMenuItemView(
                 event: sampleEvent,
                 dayLabel: "Tomorrow",
-                weekdayTag: "Sat",
-                timeText: expectedTime,
+                timeText: visualTime,
+                spokenTimeText: spokenTime,
                 venueText: nil,
                 namesCalendar: false,
                 width: width,
                 onOpenEvent: { _ in }
             )
-            #expect(timeRow.timeText == expectedTime)
+            #expect(timeRow.timeText == expectedVisual)
+            #expect(timeRow.spokenTimeText == expectedSpoken)
+            #expect(timeRow.accessibilityLabel()?.contains(expectedSpoken) == true)
         }
     }
 
@@ -2377,26 +2747,29 @@ import Testing
             let baseAppearance = try #require(NSAppearance(named: pair.standard))
             let bg = NSColor.windowBackgroundColor
 
-            let stdFill = try srgb(UpcomingEventMenuItemView.weekdayPillFillColor(for: pair.standard), under: baseAppearance)
-            let hcFill = try srgb(UpcomingEventMenuItemView.weekdayPillFillColor(for: pair.highContrast), under: baseAppearance)
-            #expect(abs(stdFill.alphaComponent - (pair.isDark ? 0.08 : 0.055)) < 0.005)
-            #expect(abs(hcFill.alphaComponent - (pair.isDark ? 0.11 : 0.085)) < 0.005)
-            #expect(try contrastRatio(hcFill, over: bg, appearance: baseAppearance)
-                > contrastRatio(stdFill, over: bg, appearance: baseAppearance))
+            let stdRule = try srgb(UpcomingDayHeaderView.ruleColor(for: pair.standard), under: baseAppearance)
+            let hcRule = try srgb(UpcomingDayHeaderView.ruleColor(for: pair.highContrast), under: baseAppearance)
+            #expect(abs(stdRule.alphaComponent - (pair.isDark ? 0.09 : 0.08)) < 0.005)
+            #expect(abs(hcRule.alphaComponent - 0.22) < 0.005)
+            #expect(try contrastRatio(hcRule, over: bg, appearance: baseAppearance)
+                > contrastRatio(stdRule, over: bg, appearance: baseAppearance))
 
-            let stdBorder = try srgb(UpcomingEventMenuItemView.weekdayPillBorderColor(for: pair.standard), under: baseAppearance)
-            let hcBorder = try srgb(UpcomingEventMenuItemView.weekdayPillBorderColor(for: pair.highContrast), under: baseAppearance)
-            #expect(abs(stdBorder.alphaComponent - (pair.isDark ? 0.06 : 0.045)) < 0.005)
-            #expect(abs(hcBorder.alphaComponent - 0.22) < 0.005)
-            #expect(try contrastRatio(hcBorder, over: bg, appearance: baseAppearance)
-                > contrastRatio(stdBorder, over: bg, appearance: baseAppearance))
+            let stdTick = try srgb(UpcomingEventMenuItemView.tickColor(for: pair.standard), under: baseAppearance)
+            let hcTick = try srgb(UpcomingEventMenuItemView.tickColor(for: pair.highContrast), under: baseAppearance)
+            #expect(abs(stdTick.alphaComponent - (pair.isDark ? 0.16 : 0.15)) < 0.005)
+            #expect(abs(hcTick.alphaComponent - 0.30) < 0.005)
+            #expect(try contrastRatio(hcTick, over: bg, appearance: baseAppearance)
+                > contrastRatio(stdTick, over: bg, appearance: baseAppearance))
 
-            let stdDivider = try srgb(UpcomingDayDividerView.dividerRuleColor(for: pair.standard), under: baseAppearance)
-            let hcDivider = try srgb(UpcomingDayDividerView.dividerRuleColor(for: pair.highContrast), under: baseAppearance)
-            #expect(abs(stdDivider.alphaComponent - (pair.isDark ? 0.075 : 0.065)) < 0.005)
-            #expect(abs(hcDivider.alphaComponent - 0.20) < 0.005)
-            #expect(try contrastRatio(hcDivider, over: bg, appearance: baseAppearance)
-                > contrastRatio(stdDivider, over: bg, appearance: baseAppearance))
+            let stdConfirmed = try srgb(UpcomingEventMenuItemView.titleColor(for: pair.standard, participation: .accepted), under: baseAppearance)
+            let hcConfirmed = try srgb(UpcomingEventMenuItemView.titleColor(for: pair.highContrast, participation: .accepted), under: baseAppearance)
+            #expect(abs(stdConfirmed.alphaComponent - 0.90) < 0.005)
+            #expect(abs(hcConfirmed.alphaComponent - 1.00) < 0.005)
+
+            let stdTentative = try srgb(UpcomingEventMenuItemView.titleColor(for: pair.standard, participation: .tentative), under: baseAppearance)
+            let hcTentative = try srgb(UpcomingEventMenuItemView.titleColor(for: pair.highContrast, participation: .tentative), under: baseAppearance)
+            #expect(abs(stdTentative.alphaComponent - 0.80) < 0.005)
+            #expect(abs(hcTentative.alphaComponent - 0.95) < 0.005)
 
             let helperColor = try srgb(
                 NSColor.monochromeColor(
@@ -2411,10 +2784,10 @@ import Testing
             #expect(abs(helperColor.alphaComponent - (pair.isDark ? 0.30 : 0.25)) < 0.005)
         }
 
-        // UpcomingEventMenuItemView colorBarColor resolves 1.0 alpha for accepted/unknown vs 0.45 for tentative/pending.
+        // UpcomingEventMenuItemView colorBarColor resolves 0.90 alpha for accepted/unknown vs 0.45 for tentative/pending.
         let expectations: [(ParticipationStatus, CGFloat)] = [
-            (.accepted, 1.0),
-            (.unknown, 1.0),
+            (.accepted, 0.90),
+            (.unknown, 0.90),
             (.tentative, 0.45),
             (.pending, 0.45),
         ]
@@ -2436,8 +2809,7 @@ import Testing
                 let row = UpcomingEventMenuItemView(
                     event: calEvent,
                     dayLabel: "Saturday 21 November",
-                    weekdayTag: "Sat",
-                    timeText: "10:00 – 11:00",
+                    timeText: "10:00",
                     namesCalendar: false,
                     width: 294,
                     onOpenEvent: { _ in }

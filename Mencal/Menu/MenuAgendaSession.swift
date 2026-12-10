@@ -275,11 +275,11 @@ final class MenuAgendaSession {
             guard let victim = lastVisibleTrackedItem(in: menu, before: separator) else { break }
             removeTrackedItem(victim, from: menu)
         }
-        // Dropping an event row can expose a trailing UpcomingDayDividerView (or upcomingSeparator
+        // Dropping an event row can expose a trailing UpcomingDayHeaderView (or upcomingSeparator
         // if a direct caller trims past upcomingDisclosure) right before `separator` even if
         // `menu.size.height <= maxHeight` was just reached.
         while let trailing = lastVisibleTrackedItem(in: menu, before: separator),
-              trailing.view is UpcomingDayDividerView || trailing.isSeparatorItem {
+              trailing.view is UpcomingDayHeaderView || trailing.isSeparatorItem {
             removeTrackedItem(trailing, from: menu)
         }
         if !eventItems.contains(where: { $0.menu === menu }), separator.menu === menu {

@@ -489,7 +489,6 @@ import Testing
 
     private func upcomingRowItem(title: String, dayOffset: Int) -> NSMenuItem {
         let calendar = gregorian("Europe/London")
-        let day = date(calendar, 2026, 11, 20 + dayOffset)
         let calEvent = event(
             date(calendar, 2026, 11, 20 + dayOffset, 10),
             date(calendar, 2026, 11, 20 + dayOffset, 11),
@@ -500,8 +499,8 @@ import Testing
         item.view = UpcomingEventMenuItemView(
             event: calEvent,
             dayLabel: "Day \(dayOffset)",
-            weekdayTag: DayAgendaLogic.upcomingWeekdayTag(for: day, calendar: calendar, locale: Locale(identifier: "en_GB")),
-            timeText: "10:00 – 11:00",
+            timeText: "10:00",
+            spokenTimeText: "10:00 – 11:00",
             namesCalendar: false,
             width: 294,
             onOpenEvent: { _ in }
@@ -509,41 +508,48 @@ import Testing
         return item
     }
 
-    private func dividerItem(width: CGFloat = 294) -> NSMenuItem {
+    private func upcomingHeaderItem(title: String = "Tomorrow 21 Nov", isFirst: Bool, width: CGFloat = 294) -> NSMenuItem {
         let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         item.isEnabled = false
-        item.view = UpcomingDayDividerView(width: width)
+        item.view = UpcomingDayHeaderView(
+            full: title,
+            emphasizedRange: title.startIndex..<(title.firstIndex(of: " ") ?? title.endIndex),
+            width: width,
+            isFirst: isFirst
+        )
         return item
     }
 
-    @Test func trimTrailingItemsPrunesExposedUpcomingDayDividerEvenWhenWithinBudget() {
+    @Test func trimTrailingItemsPrunesExposedUpcomingDayHeaderEvenWhenWithinBudget() {
         let (menu, separator, footer) = makeMenu()
         let session = MenuAgendaSession()
         let header = NSMenuItem(title: "Today", action: nil, keyEquivalent: "")
         let upcomingDisclosure = NSMenuItem(title: "Upcoming", action: nil, keyEquivalent: "")
+        let day1Header = upcomingHeaderItem(title: "Tomorrow 21 Nov", isFirst: true)
         let row1 = upcomingRowItem(title: "Day 1", dayOffset: 1)
-        let divider = dividerItem()
+        let day2Header = upcomingHeaderItem(title: "Sunday 22 Nov", isFirst: false)
         let row2 = upcomingRowItem(title: "Day 2", dayOffset: 2)
 
         session.replace(
-            with: [header, upcomingDisclosure, row1, divider, row2],
+            with: [header, upcomingDisclosure, day1Header, row1, day2Header, row2],
             in: menu,
             before: footer,
             separator: separator
         )
-        session.registerExpanded([row1, divider, row2], for: upcomingDisclosure)
+        session.registerExpanded([day1Header, row1, day2Header, row2], for: upcomingDisclosure)
 
-        // Removing only `row2` (38 pt) reaches `<= budget`, exposing `divider` right before `separator`.
-        let budgetAfterRow2Removed = menu.size.height - (row2.view?.frame.height ?? 38) + 1
+        // Removing only `row2` (28 pt) reaches `<= budget`, exposing `day2Header` right before `separator`.
+        let budgetAfterRow2Removed = menu.size.height - (row2.view?.frame.height ?? 28) + 1
         session.trimTrailingItems(in: menu, separator: separator, whileExceeding: budgetAfterRow2Removed)
 
         #expect(menu.size.height <= budgetAfterRow2Removed)
         #expect(row2.menu == nil)
-        #expect(divider.menu == nil)
+        #expect(day2Header.menu == nil)
+        #expect(day1Header.menu === menu)
         #expect(row1.menu === menu)
         #expect(upcomingDisclosure.menu === menu)
-        #expect(session.eventItems.map { ($0.representedObject as? CalendarEvent)?.title ?? $0.title } == ["Today", "Upcoming", "Day 1"])
-        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcomingDisclosure)] == [row1])
+        #expect(session.eventItems == [header, upcomingDisclosure, day1Header, row1])
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcomingDisclosure)] == [day1Header, row1])
         #expect(menu.items.allSatisfy { !$0.isHidden })
     }
 
@@ -553,24 +559,26 @@ import Testing
         let header = NSMenuItem(title: "Today", action: nil, keyEquivalent: "")
         let upcomingSeparator = NSMenuItem.separator()
         let upcomingDisclosure = NSMenuItem(title: "Upcoming", action: nil, keyEquivalent: "")
+        let day1Header = upcomingHeaderItem(title: "Tomorrow 21 Nov", isFirst: true)
         let row1 = upcomingRowItem(title: "Day 1", dayOffset: 1)
 
         session.replace(
-            with: [header, upcomingSeparator, upcomingDisclosure, row1],
+            with: [header, upcomingSeparator, upcomingDisclosure, day1Header, row1],
             in: menu,
             before: footer,
             separator: separator
         )
-        session.registerExpanded([row1], for: upcomingDisclosure)
+        session.registerExpanded([day1Header, row1], for: upcomingDisclosure)
 
         let metrics = MenuHeightMetrics.measure()
-        // Budget fits `[calendar, topSeparator, header, separator, footer]` (drops row1 & disclosure).
+        // Budget fits `[calendar, topSeparator, header, separator, footer]` (drops row1, day1Header & disclosure).
         let headerOnlyBudget = menu.size.height
-            - metrics.height(of: [upcomingSeparator, upcomingDisclosure, row1])
+            - metrics.height(of: [upcomingSeparator, upcomingDisclosure, day1Header, row1])
             + metrics.separatorHeight
         session.trimTrailingItems(in: menu, separator: separator, whileExceeding: headerOnlyBudget)
 
         #expect(row1.menu == nil)
+        #expect(day1Header.menu == nil)
         #expect(upcomingDisclosure.menu == nil)
         #expect(upcomingSeparator.menu == nil)
         #expect(header.menu === menu)
@@ -580,16 +588,17 @@ import Testing
         #expect(menu.items.allSatisfy { !$0.isHidden })
     }
 
-    @Test func toggleDisclosureWithMaxHeightAndMultiDayDividersNeverLeavesOrphanDividers() {
+    @Test func toggleDisclosureWithMaxHeightAndMultiDayHeadersNeverLeavesOrphanHeaders() {
+        let header1 = upcomingHeaderItem(title: "Tomorrow 21 Nov", isFirst: true)
         let d1r1 = upcomingRowItem(title: "D1 R1", dayOffset: 1)
         let d1r2 = upcomingRowItem(title: "D1 R2", dayOffset: 1)
+        let header2 = upcomingHeaderItem(title: "Sunday 22 Nov", isFirst: false)
         let d2r1 = upcomingRowItem(title: "D2 R1", dayOffset: 2)
         let d2r2 = upcomingRowItem(title: "D2 R2", dayOffset: 2)
-        let divider12 = dividerItem()
 
         let groups = [
-            DayEventMenuItems.UpcomingGroup(divider: nil, rows: [d1r1, d1r2]),
-            DayEventMenuItems.UpcomingGroup(divider: divider12, rows: [d2r1, d2r2]),
+            DayEventMenuItems.UpcomingGroup(header: header1, rows: [d1r1, d1r2]),
+            DayEventMenuItems.UpcomingGroup(header: header2, rows: [d2r1, d2r2]),
         ]
         let metrics = MenuHeightMetrics.measure()
 
@@ -611,10 +620,10 @@ import Testing
             return probe.size.height
         }
 
-        let twoRowBudget = measuredHeight(of: [d1r1, d1r2]) + 2
-        let threeRowBudget = measuredHeight(of: [d1r1, d1r2, divider12, d2r1]) + 2
+        let twoRowBudget = measuredHeight(of: [header1, d1r1, d1r2]) + 2
+        let threeRowBudget = measuredHeight(of: [header1, d1r1, d1r2, header2, d2r1]) + 2
 
-        // 1. Tight budget fitting 2 rows omits divider12 cleanly.
+        // 1. Tight budget fitting 2 rows omits header2 cleanly.
         let (tightMenu, tightSeparator, tightFooter) = makeMenu()
         let tightSession = MenuAgendaSession()
         let tightDisclosure = NSMenuItem(title: "Upcoming", action: nil, keyEquivalent: "")
@@ -629,12 +638,12 @@ import Testing
             DayEventMenuItems.DisclosureRows(count: 4) { DayEventMenuItems.visibleUpcomingItems(groups, maxRows: $0) }
         }
         #expect(tightMenu.size.height <= twoRowBudget)
-        #expect(tightSession.expandedDisclosureItems[ObjectIdentifier(tightDisclosure)] == [d1r1, d1r2])
-        #expect(divider12.menu == nil)
+        #expect(tightSession.expandedDisclosureItems[ObjectIdentifier(tightDisclosure)] == [header1, d1r1, d1r2])
+        #expect(header2.menu == nil)
         #expect(tightMenu.items.allSatisfy { !$0.isHidden })
         tightSession.clear(in: tightMenu, separator: tightSeparator)
 
-        // 2. Room for 3 rows + 1 divider inserts [d1r1, d1r2, divider12, d2r1], then shrinking budget refits cleanly.
+        // 2. Room for 3 rows + 2 headers inserts [header1, d1r1, d1r2, header2, d2r1], then shrinking budget refits cleanly.
         let (menu, separator, footer) = makeMenu()
         let session = MenuAgendaSession()
         let upcomingDisclosure = NSMenuItem(title: "Upcoming", action: nil, keyEquivalent: "")
@@ -650,11 +659,11 @@ import Testing
             DayEventMenuItems.DisclosureRows(count: 4) { DayEventMenuItems.visibleUpcomingItems(groups, maxRows: $0) }
         }
         #expect(menu.size.height <= threeRowBudget)
-        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcomingDisclosure)] == [d1r1, d1r2, divider12, d2r1])
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcomingDisclosure)] == [header1, d1r1, d1r2, header2, d2r1])
         #expect(d2r2.menu == nil)
         #expect(menu.items.allSatisfy { !$0.isHidden })
 
-        // Collapse removes rows and divider without setting isHidden.
+        // Collapse removes rows and headers without setting isHidden.
         session.toggleDisclosure(
             after: upcomingDisclosure,
             in: menu,
@@ -664,10 +673,10 @@ import Testing
         ) {
             DayEventMenuItems.DisclosureRows(count: 4) { DayEventMenuItems.visibleUpcomingItems(groups, maxRows: $0) }
         }
-        #expect(d1r1.menu == nil && d1r2.menu == nil && divider12.menu == nil && d2r1.menu == nil)
+        #expect(header1.menu == nil && d1r1.menu == nil && d1r2.menu == nil && header2.menu == nil && d2r1.menu == nil)
         #expect(menu.items.allSatisfy { !$0.isHidden })
 
-        // Re-expanding when available room shrunk to twoRowBudget refits down to 2 rows without orphan divider.
+        // Re-expanding when available room shrunk to twoRowBudget refits down to 2 rows without orphan header2.
         session.toggleDisclosure(
             after: upcomingDisclosure,
             in: menu,
@@ -678,8 +687,8 @@ import Testing
             DayEventMenuItems.DisclosureRows(count: 4) { DayEventMenuItems.visibleUpcomingItems(groups, maxRows: $0) }
         }
         #expect(menu.size.height <= twoRowBudget)
-        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcomingDisclosure)] == [d1r1, d1r2])
-        #expect(divider12.menu == nil)
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcomingDisclosure)] == [header1, d1r1, d1r2])
+        #expect(header2.menu == nil)
         #expect(d2r1.menu == nil)
         #expect(menu.items.allSatisfy { !$0.isHidden })
     }

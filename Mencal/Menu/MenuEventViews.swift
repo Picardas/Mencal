@@ -143,31 +143,15 @@ final class MenuDayHeaderView: NSView {
     init(full: String, emphasizedRange: Range<String.Index>?, width: CGFloat) {
         self.fullTitle = full
 
-        let attributed = NSMutableAttributedString(
-            string: full,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .regular),
-                .foregroundColor: NSColor.secondaryLabelColor,
-            ]
+        let attributed = NSAttributedString.twoToneHeader(
+            full: full,
+            emphasizedRange: emphasizedRange,
+            baseFont: .systemFont(ofSize: 12, weight: .regular),
+            baseColor: .secondaryLabelColor,
+            emphasizedFont: .systemFont(ofSize: 12.5, weight: .semibold),
+            emphasizedColor: .labelColor,
+            spaceKern: 2.5
         )
-        if let emphasizedRange {
-            let nsRange = NSRange(emphasizedRange, in: full)
-            attributed.addAttributes(
-                [
-                    .font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
-                    .foregroundColor: NSColor.labelColor,
-                ],
-                range: nsRange
-            )
-            if emphasizedRange.upperBound < full.endIndex,
-               full[emphasizedRange.upperBound] == " " {
-                let spaceRange = NSRange(
-                    emphasizedRange.upperBound..<full.index(after: emphasizedRange.upperBound),
-                    in: full
-                )
-                attributed.addAttribute(.kern, value: 2.5, range: spaceRange)
-            }
-        }
 
         label = NSTextField(labelWithAttributedString: attributed)
         label.lineBreakMode = .byTruncatingTail
@@ -205,19 +189,23 @@ protocol MenuEventRowView: AnyObject {
     func openEvent()
 }
 
-/// Subtle inset hairline rule separating distinct upcoming day groups inside `Upcoming`.
-final class UpcomingDayDividerView: NSView {
-    static let rowHeight: CGFloat = 5
-    private static let leadingInset: CGFloat = 25
-    private static let trailingInset: CGFloat = 14
+/// Concept 3 two-tone day subheader inside `Upcoming` with a 7 pt gap and extending 1 pt
+/// hairline rule to the trailing inset (`20 pt` first, `24 pt` subsequent).
+final class UpcomingDayHeaderView: NSView {
+    static let firstHeight: CGFloat = 20
+    static let subsequentHeight: CGFloat = 24
+    private static let horizontalInset: CGFloat = 14
+    private static let ruleGap: CGFloat = 7
 
-    static var dividerRuleColor: NSColor { HairlineRuleView.ruleColor }
+    static var ruleColor: NSColor { HairlineRuleView.ruleColor }
 
-    nonisolated static func dividerRuleColor(for appearanceName: NSAppearance.Name) -> NSColor {
+    nonisolated static func ruleColor(for appearanceName: NSAppearance.Name) -> NSColor {
         HairlineRuleView.ruleSpec.color(for: appearanceName)
     }
 
+    private let fullTitle: String
     private let preferredSize: NSSize
+    private let label: NSTextField
     private let ruleView = HairlineRuleView()
 
     override var intrinsicContentSize: NSSize { preferredSize }
@@ -227,19 +215,71 @@ final class UpcomingDayDividerView: NSView {
         didSet { propagateLayoutDirectionToSubviews(userInterfaceLayoutDirection) }
     }
 
-    init(width: CGFloat) {
-        let preferredSize = NSSize(width: width, height: Self.rowHeight)
+    var displayedAttributedString: NSAttributedString { label.attributedStringValue }
+    var displayedText: String { label.stringValue }
+    var labelFrameInSelf: NSRect { convert(label.alignmentRect(forFrame: label.bounds), from: label) }
+    var ruleFrameInSelf: NSRect { convert(ruleView.bounds, from: ruleView) }
+
+    init(full: String, emphasizedRange: Range<String.Index>?, width: CGFloat, isFirst: Bool) {
+        self.fullTitle = full
+
+        let attributed = NSAttributedString.twoToneHeader(
+            full: full,
+            emphasizedRange: emphasizedRange,
+            baseFont: .systemFont(ofSize: 11, weight: .regular),
+            baseColor: .tertiaryLabelColor,
+            emphasizedFont: .systemFont(ofSize: 11, weight: .semibold),
+            emphasizedColor: .secondaryLabelColor,
+            spaceKern: 0.75
+        )
+
+        let label = NSTextField(labelWithAttributedString: attributed)
+        label.alignment = .natural
+        label.lineBreakMode = .byTruncatingTail
+        label.maximumNumberOfLines = 1
+        label.cell?.truncatesLastVisibleLine = true
+        label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.setContentHuggingPriority(.required, for: .vertical)
+        label.setContentCompressionResistancePriority(.required, for: .vertical)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        self.label = label
+
+        ruleView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        ruleView.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(249), for: .horizontal)
+        ruleView.setContentHuggingPriority(.required, for: .vertical)
+        ruleView.setContentCompressionResistancePriority(.required, for: .vertical)
+        ruleView.translatesAutoresizingMaskIntoConstraints = false
+
+        let height = isFirst ? Self.firstHeight : Self.subsequentHeight
+        let topInset: CGFloat = isFirst ? 3 : 7
+        let slotMidY: CGFloat = isFirst ? 10 : 14
+        let preferredSize = NSSize(width: width, height: height)
         self.preferredSize = preferredSize
         super.init(frame: NSRect(origin: .zero, size: preferredSize))
         autoresizingMask = [.width]
 
-        ruleView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
         addSubview(ruleView)
+
+        let centerYConstraint = label.centerYAnchor.constraint(equalTo: topAnchor, constant: slotMidY)
+        centerYConstraint.priority = NSLayoutConstraint.Priority(998)
+        let topBound = label.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: topInset)
+        topBound.priority = NSLayoutConstraint.Priority(749)
+        let bottomBound = label.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -3)
+        bottomBound.priority = NSLayoutConstraint.Priority(749)
+
         NSLayoutConstraint.activate([
-            ruleView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.leadingInset),
-            ruleView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.trailingInset),
-            ruleView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.horizontalInset),
+            centerYConstraint,
+            topBound,
+            bottomBound,
+
+            ruleView.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: Self.ruleGap),
+            ruleView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.horizontalInset),
+            ruleView.centerYAnchor.constraint(equalTo: label.centerYAnchor),
             ruleView.heightAnchor.constraint(equalToConstant: 1),
+            ruleView.widthAnchor.constraint(greaterThanOrEqualToConstant: 0),
         ])
         pinPreferredSize(preferredSize)
     }
@@ -247,15 +287,20 @@ final class UpcomingDayDividerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    override func isAccessibilityElement() -> Bool { false }
+    // MARK: - Accessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+    override func accessibilityLabel() -> String? { fullTitle }
+    override func accessibilityChildren() -> [Any]? { [] }
 }
 
 private final class HairlineRuleView: NSView {
     nonisolated static let ruleSpec = MonochromeSpec(
-        lightAlpha: 0.065,
-        darkAlpha: 0.075,
-        highContrastLightAlpha: 0.20,
-        highContrastDarkAlpha: 0.20
+        lightAlpha: 0.08,
+        darkAlpha: 0.09,
+        highContrastLightAlpha: 0.22,
+        highContrastDarkAlpha: 0.22
     )
     nonisolated static let ruleColor = ruleSpec.dynamicColor
 
@@ -712,33 +757,58 @@ final class EventMenuItemView: MenuPillHighlightView, MenuEventRowView {
     }
 }
 
-/// Two-line upcoming event row (`38 pt`, or `52 pt` with a Differentiate Without Color calendar
-/// line): 3 pt calendar bar, medium title + optional status badge, trailing localized short weekday
-/// pill, and bottom full time range with optional `video.fill` cue and concise venue.
+/// Single-line Concept 3 upcoming event row (`28 pt`, or `38 pt` with a Differentiate Without
+/// Color calendar line): 2.5 pt capsule color bar, 12 pt medium title (softened for
+/// tentative/pending) + optional width-gated status badge & `video.fill` cue, and trailing
+/// `[Venue | Time]` with a `1×10 pt` divider tick.
 final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
+    private nonisolated static let tickSpec = MonochromeSpec(
+        lightAlpha: 0.15,
+        darkAlpha: 0.16,
+        highContrastLightAlpha: 0.30,
+        highContrastDarkAlpha: 0.30
+    )
+    static var tickColor: NSColor { tickSpec.dynamicColor }
+
+    nonisolated static func tickColor(for appearanceName: NSAppearance.Name) -> NSColor {
+        tickSpec.color(for: appearanceName)
+    }
+
+    nonisolated static func titleColor(
+        for appearanceName: NSAppearance.Name,
+        participation: ParticipationStatus
+    ) -> NSColor {
+        let isUnconfirmed = participation == .tentative || participation == .pending
+        return NSColor.labelColor(
+            for: appearanceName,
+            alpha: isUnconfirmed ? 0.80 : 0.90,
+            highContrastAlpha: isUnconfirmed ? 0.95 : 1.0
+        )
+    }
+
     private static let horizontalInset: CGFloat = 14
     private static let verticalBarInset: CGFloat = 6
-    private static let barWidth: CGFloat = 3
-    private static let barToContentGap: CGFloat = 8
-    private static let standardHeight: CGFloat = 38
-    private static let withCalendarLineHeight: CGFloat = 52
+    private static let barWidth: CGFloat = 2.5
+    private static let barToContentGap: CGFloat = 8.5
+    private static let singleLineHeight: CGFloat = 28
+    private static let withCalendarLineHeight: CGFloat = 38
 
-    override var pillCornerRadius: CGFloat { 9 }
+    override var pillCornerRadius: CGFloat { 8 }
 
     let event: CalendarEvent
     private let dayLabel: String
-    let weekdayTagText: String
     let timeText: String
+    let spokenTimeText: String
     let venueText: String?
     let statusBadgeTitle: String?
 
     private let barView: MenuColorBarView
     private let titleLabel: NSTextField
     private let titleStack: NSStackView
-    private let weekdayPill: WeekdayPillView
     private let timeLabel: NSTextField
     private let videoIconView: NSImageView?
     private let venueLabel: NSTextField?
+    private let separatorTick: MenuColorBarView?
     private let calendarLabel: NSTextField?
     private let preferredSize: NSSize
     var onOpenEvent: ((CalendarEvent) -> Void)?
@@ -747,6 +817,8 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
 
     var displayedTitle: String { titleLabel.stringValue }
     var hasVideoIcon: Bool { videoIconView != nil }
+    var hasSeparatorTick: Bool { separatorTick != nil }
+    var displayedVenueText: String? { venueLabel?.stringValue }
     var displayedCalendarTitle: String? { calendarLabel?.stringValue }
     var renderedBadgeTitles: [String] {
         titleStack.arrangedSubviews.compactMap { ($0 as? MenuCapsuleBadgeView)?.title }
@@ -754,27 +826,19 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
     var colorBarFrame: CGRect { barView.frame }
     var colorBarColor: NSColor? { barView.color }
     var titleTextColor: NSColor? { titleLabel.textColor }
-    var weekdayPillFillColor: NSColor { WeekdayPillView.fillColor }
-    var weekdayPillBorderColor: NSColor { WeekdayPillView.borderColor }
-
-    nonisolated static func weekdayPillFillColor(for appearanceName: NSAppearance.Name) -> NSColor {
-        WeekdayPillView.fillSpec.color(for: appearanceName)
-    }
-
-    nonisolated static func weekdayPillBorderColor(for appearanceName: NSAppearance.Name) -> NSColor {
-        WeekdayPillView.borderSpec.color(for: appearanceName)
-    }
+    var titleFont: NSFont? { titleLabel.font }
+    var separatorTickColor: NSColor? { separatorTick?.color }
     var titleLabelFrameInSelf: NSRect { convert(titleLabel.alignmentRect(forFrame: titleLabel.bounds), from: titleLabel) }
-    var weekdayPillFrameInSelf: NSRect { convert(weekdayPill.bounds, from: weekdayPill) }
     var timeLabelFrameInSelf: NSRect { convert(timeLabel.alignmentRect(forFrame: timeLabel.bounds), from: timeLabel) }
     var venueLabelFrameInSelf: NSRect? { venueLabel.map { convert($0.alignmentRect(forFrame: $0.bounds), from: $0) } }
     var videoIconFrameInSelf: NSRect? { videoIconView.map { convert($0.bounds, from: $0) } }
+    var separatorTickFrameInSelf: CGRect? { separatorTick.map { convert($0.bounds, from: $0) } }
 
     init(
         event: CalendarEvent,
         dayLabel: String,
-        weekdayTag: String,
         timeText: String,
+        spokenTimeText: String? = nil,
         venueText: String? = nil,
         namesCalendar: Bool,
         width: CGFloat,
@@ -782,8 +846,8 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
     ) {
         self.event = event
         self.dayLabel = dayLabel
-        self.weekdayTagText = weekdayTag
         self.timeText = timeText
+        self.spokenTimeText = spokenTimeText ?? timeText
         let resolvedVenue = venueText.flatMap { $0.isEmpty ? nil : $0 }
         self.venueText = resolvedVenue
         self.onOpenEvent = onOpenEvent
@@ -795,123 +859,148 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
         self.statusBadgeTitle = participationTitle
 
         let showCalendarLine = namesCalendar && !event.calendarTitle.isEmpty
-        let height = showCalendarLine ? Self.withCalendarLineHeight : Self.standardHeight
+        let height = showCalendarLine ? Self.withCalendarLineHeight : Self.singleLineHeight
         let preferredSize = NSSize(width: width, height: height)
         self.preferredSize = preferredSize
 
         let isUnconfirmed = event.participation == .tentative || event.participation == .pending
         let barColor = (NSColor(cgColor: event.color) ?? .controlAccentColor)
-            .dynamicWithAlpha(isUnconfirmed ? 0.45 : 1.0)
+            .dynamicWithAlpha(isUnconfirmed ? 0.45 : 0.90)
         let barView = MenuColorBarView(color: barColor)
         barView.translatesAutoresizingMaskIntoConstraints = false
         self.barView = barView
 
         let titleLabel = NSTextField(labelWithString: event.title)
-        titleLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
-        titleLabel.textColor = .labelColor
+        titleLabel.font = .systemFont(ofSize: 12, weight: isUnconfirmed ? .regular : .medium)
+        titleLabel.textColor = NSColor.dynamicLabel(
+            alpha: isUnconfirmed ? 0.80 : 0.90,
+            highContrastAlpha: isUnconfirmed ? 0.95 : 1.0
+        )
+        titleLabel.alignment = .natural
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.maximumNumberOfLines = 1
         titleLabel.cell?.truncatesLastVisibleLine = true
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        titleLabel.setContentHuggingPriority(NSLayoutConstraint.Priority(749), for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(749), for: .horizontal)
+        titleLabel.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         self.titleLabel = titleLabel
-
-        let titleStack = NSStackView(views: [titleLabel])
-        titleStack.orientation = .horizontal
-        titleStack.alignment = .centerY
-        titleStack.spacing = 5
-        titleStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleStack.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        titleStack.translatesAutoresizingMaskIntoConstraints = false
-        if let participationTitle {
-            let statusBadge = MenuCapsuleBadgeView(
-                title: participationTitle,
-                textColor: .secondaryLabelColor,
-                fillColor: .quaternaryLabelColor
-            )
-            statusBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
-            statusBadge.setContentHuggingPriority(.required, for: .horizontal)
-            titleStack.addArrangedSubview(statusBadge)
-        }
-        self.titleStack = titleStack
-
-        let weekdayPill = WeekdayPillView(title: weekdayTag)
-        weekdayPill.translatesAutoresizingMaskIntoConstraints = false
-        self.weekdayPill = weekdayPill
-
-        let topRow = NSView()
-        topRow.translatesAutoresizingMaskIntoConstraints = false
-        topRow.addSubview(titleStack)
-        topRow.addSubview(weekdayPill)
-
-        let topRowHeight = topRow.heightAnchor.constraint(equalToConstant: 0)
-        topRowHeight.priority = NSLayoutConstraint.Priority(50)
 
         let timeField = NSTextField(labelWithString: timeText)
         timeField.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         timeField.textColor = .secondaryLabelColor
+        timeField.alignment = .natural
         timeField.lineBreakMode = .byTruncatingTail
         timeField.maximumNumberOfLines = 1
         timeField.cell?.truncatesLastVisibleLine = true
         timeField.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(751), for: .horizontal)
         timeField.setContentHuggingPriority(.required, for: .horizontal)
+        timeField.setContentCompressionResistancePriority(.required, for: .vertical)
+        timeField.setContentHuggingPriority(.required, for: .vertical)
+        timeField.translatesAutoresizingMaskIntoConstraints = false
         self.timeLabel = timeField
 
-        let subtitleRow = NSStackView(views: [timeField])
-        subtitleRow.orientation = .horizontal
-        subtitleRow.alignment = .centerY
-        subtitleRow.spacing = 4
-        subtitleRow.translatesAutoresizingMaskIntoConstraints = false
+        let contentWidth = width - Self.horizontalInset * 2 - Self.barWidth - Self.barToContentGap
+        let timeWidth = max(31, ceil(timeField.intrinsicContentSize.width))
+        let minGapToTime: CGFloat = 8
+        var extrasWidth: CGFloat = 0
 
-        let hasVideo = event.meetingURL != nil
-        var createdVideoView: NSImageView?
-        var createdVenueLabel: NSTextField?
-        if hasVideo || resolvedVenue != nil {
-            let dotLabel = NSTextField(labelWithString: "·")
-            dotLabel.font = .systemFont(ofSize: 11, weight: .regular)
-            dotLabel.textColor = .tertiaryLabelColor
-            dotLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-            dotLabel.setContentHuggingPriority(.required, for: .horizontal)
-            subtitleRow.addArrangedSubview(dotLabel)
-
-            if hasVideo {
-                let iconView = NSImageView()
-                let config = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .regular)
-                iconView.image = NSImage(systemSymbolName: "video.fill", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(config)
-                iconView.contentTintColor = .secondaryLabelColor
-                iconView.imageScaling = .scaleProportionallyDown
-                iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
-                iconView.setContentHuggingPriority(.required, for: .horizontal)
-                subtitleRow.addArrangedSubview(iconView)
-                createdVideoView = iconView
-            }
-
-            if let resolvedVenue {
-                let venueField = NSTextField(labelWithString: resolvedVenue)
-                venueField.font = .systemFont(ofSize: 11, weight: .regular)
-                venueField.textColor = .secondaryLabelColor
-                venueField.lineBreakMode = .byTruncatingTail
-                venueField.maximumNumberOfLines = 1
-                venueField.cell?.truncatesLastVisibleLine = true
-                venueField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-                venueField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-                subtitleRow.addArrangedSubview(venueField)
-                createdVenueLabel = venueField
+        var includedVideo: NSImageView?
+        if event.meetingURL != nil {
+            let iconView = NSImageView()
+            let config = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .regular)
+            iconView.image = NSImage(systemSymbolName: "video.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(config)
+            iconView.contentTintColor = .tertiaryLabelColor
+            iconView.imageScaling = .scaleProportionallyDown
+            iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+            iconView.setContentHuggingPriority(.required, for: .horizontal)
+            iconView.setContentCompressionResistancePriority(.required, for: .vertical)
+            iconView.setContentHuggingPriority(.required, for: .vertical)
+            let videoReserve = 5 + max(0, ceil(iconView.intrinsicContentSize.width))
+            if contentWidth - timeWidth - minGapToTime - extrasWidth - videoReserve >= 32 {
+                includedVideo = iconView
+                extrasWidth += videoReserve
             }
         }
-        self.videoIconView = createdVideoView
+        self.videoIconView = includedVideo
+
+        var includedBadge: MenuCapsuleBadgeView?
+        if let participationTitle {
+            let badge = MenuCapsuleBadgeView(
+                title: participationTitle,
+                textColor: .secondaryLabelColor,
+                fillColor: .quaternaryLabelColor
+            )
+            badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+            badge.setContentHuggingPriority(.required, for: .horizontal)
+            badge.setContentCompressionResistancePriority(.required, for: .vertical)
+            badge.setContentHuggingPriority(.required, for: .vertical)
+            let badgeReserve = 5 + max(0, ceil(badge.fittingSize.width))
+            if contentWidth - timeWidth - minGapToTime - extrasWidth - badgeReserve >= 40 {
+                includedBadge = badge
+                extrasWidth += badgeReserve
+            }
+        }
+
+        var titleViews: [NSView] = [titleLabel]
+        if let includedBadge { titleViews.append(includedBadge) }
+        if let includedVideo { titleViews.append(includedVideo) }
+        let titleStack = NSStackView(views: titleViews)
+        titleStack.orientation = .horizontal
+        titleStack.alignment = .centerY
+        titleStack.spacing = 5
+        titleStack.setContentHuggingPriority(NSLayoutConstraint.Priority(749), for: .horizontal)
+        titleStack.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(749), for: .horizontal)
+        titleStack.setContentHuggingPriority(.defaultHigh, for: .vertical)
+        titleStack.setContentCompressionResistancePriority(.required, for: .vertical)
+        titleStack.translatesAutoresizingMaskIntoConstraints = false
+        self.titleStack = titleStack
+
+        let venueClusterChrome: CGFloat = 21
+        let availableForTitleTextAndLoc = contentWidth - timeWidth - extrasWidth - venueClusterChrome
+        let maxLocationWidth: CGFloat = width >= 310 ? 94 : 84
+        var locationCap: CGFloat = 0
+        var createdVenueLabel: NSTextField?
+        var createdTick: MenuColorBarView?
+        if let resolvedVenue, availableForTitleTextAndLoc >= 120 {
+            locationCap = min(maxLocationWidth, availableForTitleTextAndLoc - 84)
+            let venueField = NSTextField(labelWithString: resolvedVenue)
+            venueField.font = .systemFont(ofSize: 11, weight: .regular)
+            venueField.textColor = .tertiaryLabelColor
+            venueField.alignment = .natural
+            venueField.lineBreakMode = .byTruncatingTail
+            venueField.maximumNumberOfLines = 1
+            venueField.cell?.truncatesLastVisibleLine = true
+            venueField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            venueField.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            venueField.setContentCompressionResistancePriority(.required, for: .vertical)
+            venueField.setContentHuggingPriority(.required, for: .vertical)
+            venueField.translatesAutoresizingMaskIntoConstraints = false
+            createdVenueLabel = venueField
+
+            let tick = MenuColorBarView(color: Self.tickColor)
+            tick.setContentCompressionResistancePriority(.required, for: .horizontal)
+            tick.setContentHuggingPriority(.required, for: .horizontal)
+            tick.setContentCompressionResistancePriority(.required, for: .vertical)
+            tick.setContentHuggingPriority(.required, for: .vertical)
+            tick.translatesAutoresizingMaskIntoConstraints = false
+            createdTick = tick
+        }
         self.venueLabel = createdVenueLabel
+        self.separatorTick = createdTick
 
         let calLabel: NSTextField?
         if showCalendarLine {
             let field = NSTextField(labelWithString: event.calendarTitle)
             field.font = .systemFont(ofSize: 10.5, weight: .regular)
             field.textColor = .tertiaryLabelColor
+            field.alignment = .natural
             field.lineBreakMode = .byTruncatingTail
             field.maximumNumberOfLines = 1
             field.cell?.truncatesLastVisibleLine = true
             field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            field.translatesAutoresizingMaskIntoConstraints = false
             calLabel = field
         } else {
             calLabel = nil
@@ -922,45 +1011,82 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
 
         addSubview(barView)
 
-        var contentViews: [NSView] = [topRow, subtitleRow]
-        if let calLabel {
-            contentViews.append(calLabel)
-        }
-        let contentStack = NSStackView(views: contentViews)
-        contentStack.orientation = .vertical
-        contentStack.alignment = .leading
-        contentStack.spacing = 1.5
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(contentStack)
+        let topRow = NSView()
+        topRow.translatesAutoresizingMaskIntoConstraints = false
+        topRow.addSubview(titleStack)
+        topRow.addSubview(timeField)
 
-        var constraints: [NSLayoutConstraint] = [
-            barView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.horizontalInset),
-            barView.topAnchor.constraint(equalTo: topAnchor, constant: Self.verticalBarInset),
-            barView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.verticalBarInset),
-            barView.widthAnchor.constraint(equalToConstant: Self.barWidth),
+        let topRowHeight = topRow.heightAnchor.constraint(equalToConstant: 0)
+        topRowHeight.priority = NSLayoutConstraint.Priority(50)
+        let minTimeWidth = timeField.widthAnchor.constraint(greaterThanOrEqualToConstant: 31)
+        minTimeWidth.priority = NSLayoutConstraint.Priority(751)
 
-            contentStack.leadingAnchor.constraint(equalTo: barView.trailingAnchor, constant: Self.barToContentGap),
-            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.horizontalInset),
-            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-
-            topRow.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+        var rowConstraints: [NSLayoutConstraint] = [
             topRowHeight,
             titleStack.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
             titleStack.topAnchor.constraint(greaterThanOrEqualTo: topRow.topAnchor),
             titleStack.bottomAnchor.constraint(lessThanOrEqualTo: topRow.bottomAnchor),
             titleStack.centerYAnchor.constraint(equalTo: topRow.centerYAnchor),
 
-            weekdayPill.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
-            weekdayPill.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            weekdayPill.topAnchor.constraint(greaterThanOrEqualTo: topRow.topAnchor),
-            weekdayPill.bottomAnchor.constraint(lessThanOrEqualTo: topRow.bottomAnchor),
-            weekdayPill.leadingAnchor.constraint(greaterThanOrEqualTo: titleStack.trailingAnchor, constant: 6),
-
-            subtitleRow.trailingAnchor.constraint(lessThanOrEqualTo: contentStack.trailingAnchor),
+            timeField.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
+            timeField.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
+            minTimeWidth,
         ]
-        if let calLabel {
-            constraints.append(calLabel.trailingAnchor.constraint(lessThanOrEqualTo: contentStack.trailingAnchor))
+
+        if let createdVenueLabel, let createdTick {
+            topRow.addSubview(createdVenueLabel)
+            topRow.addSubview(createdTick)
+            let minVenueWidth = min(36, max(0, ceil(createdVenueLabel.intrinsicContentSize.width)))
+            rowConstraints += [
+                createdTick.widthAnchor.constraint(equalToConstant: 1),
+                createdTick.heightAnchor.constraint(equalToConstant: 10),
+                createdTick.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+                createdTick.trailingAnchor.constraint(equalTo: timeField.leadingAnchor, constant: -6),
+
+                createdVenueLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
+                createdVenueLabel.trailingAnchor.constraint(equalTo: createdTick.leadingAnchor, constant: -6),
+                createdVenueLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: minVenueWidth),
+                createdVenueLabel.widthAnchor.constraint(lessThanOrEqualToConstant: locationCap),
+                titleStack.trailingAnchor.constraint(lessThanOrEqualTo: createdVenueLabel.leadingAnchor, constant: -8),
+            ]
+        } else {
+            rowConstraints.append(
+                titleStack.trailingAnchor.constraint(lessThanOrEqualTo: timeField.leadingAnchor, constant: -8)
+            )
         }
+        NSLayoutConstraint.activate(rowConstraints)
+
+        var constraints: [NSLayoutConstraint] = [
+            barView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.horizontalInset),
+            barView.topAnchor.constraint(equalTo: topAnchor, constant: Self.verticalBarInset),
+            barView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.verticalBarInset),
+            barView.widthAnchor.constraint(equalToConstant: Self.barWidth),
+        ]
+
+        if let calLabel {
+            let column = NSStackView(views: [topRow, calLabel])
+            column.orientation = .vertical
+            column.alignment = .leading
+            column.spacing = 1
+            column.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(column)
+
+            constraints += [
+                column.leadingAnchor.constraint(equalTo: barView.trailingAnchor, constant: Self.barToContentGap),
+                column.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.horizontalInset),
+                column.centerYAnchor.constraint(equalTo: centerYAnchor),
+                topRow.widthAnchor.constraint(equalTo: column.widthAnchor),
+                calLabel.trailingAnchor.constraint(lessThanOrEqualTo: column.trailingAnchor),
+            ]
+        } else {
+            addSubview(topRow)
+            constraints += [
+                topRow.leadingAnchor.constraint(equalTo: barView.trailingAnchor, constant: Self.barToContentGap),
+                topRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.horizontalInset),
+                topRow.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ]
+        }
+
         NSLayoutConstraint.activate(constraints)
         pinPreferredSize(preferredSize)
     }
@@ -1002,7 +1128,10 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
             parts.append(statusBadgeTitle)
         }
         parts.append(dayLabel)
-        parts.append(timeText)
+        parts.append(spokenTimeText)
+        if event.meetingURL != nil {
+            parts.append(String(localized: "Video call"))
+        }
         if let venueText {
             parts.append(venueText)
         }
@@ -1024,79 +1153,42 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
     }
 }
 
-private final class WeekdayPillView: NSView {
-    nonisolated static let fillSpec = MonochromeSpec(
-        lightAlpha: 0.055,
-        darkAlpha: 0.08,
-        highContrastLightAlpha: 0.085,
-        highContrastDarkAlpha: 0.11
-    )
-    nonisolated static let borderSpec = MonochromeSpec(
-        lightAlpha: 0.045,
-        darkAlpha: 0.06,
-        highContrastLightAlpha: 0.22,
-        highContrastDarkAlpha: 0.22
-    )
-    nonisolated static let fillColor = fillSpec.dynamicColor
-    nonisolated static let borderColor = borderSpec.dynamicColor
-
-    private let label: NSTextField
-
-    override var allowsVibrancy: Bool { true }
-    override var isFlipped: Bool { true }
-
-    init(title: String) {
-        let field = NSTextField(labelWithString: title)
-        field.font = .systemFont(ofSize: 10, weight: .medium)
-        field.textColor = .secondaryLabelColor
-        field.alignment = .center
-        field.maximumNumberOfLines = 1
-        field.lineBreakMode = .byTruncatingTail
-        field.cell?.truncatesLastVisibleLine = true
-        field.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(998), for: .horizontal)
-        field.setContentCompressionResistancePriority(.required, for: .vertical)
-        field.setContentHuggingPriority(.required, for: .horizontal)
-        field.setContentHuggingPriority(.required, for: .vertical)
-        field.translatesAutoresizingMaskIntoConstraints = false
-        self.label = field
-
-        super.init(frame: .zero)
-        setContentCompressionResistancePriority(NSLayoutConstraint.Priority(998), for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .vertical)
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentHuggingPriority(.required, for: .vertical)
-
-        addSubview(field)
-        let preferredMinWidth = widthAnchor.constraint(equalToConstant: 28)
-        preferredMinWidth.priority = NSLayoutConstraint.Priority(749)
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(greaterThanOrEqualToConstant: 28),
-            widthAnchor.constraint(lessThanOrEqualToConstant: 56),
-            preferredMinWidth,
-
-            field.topAnchor.constraint(equalTo: topAnchor, constant: 1.5),
-            field.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1.5),
-            field.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 5),
-            field.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -5),
-            field.centerXAnchor.constraint(equalTo: centerXAnchor),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard !bounds.isEmpty else { return }
-        let fillPath = NSBezierPath(roundedRect: bounds, xRadius: 4.5, yRadius: 4.5)
-        Self.fillColor.setFill()
-        fillPath.fill()
-
-        let strokeRect = bounds.insetBy(dx: 0.25, dy: 0.25)
-        guard !strokeRect.isEmpty else { return }
-        let strokePath = NSBezierPath(roundedRect: strokeRect, xRadius: 4.25, yRadius: 4.25)
-        strokePath.lineWidth = 0.5
-        Self.borderColor.setStroke()
-        strokePath.stroke()
+private extension NSAttributedString {
+    static func twoToneHeader(
+        full: String,
+        emphasizedRange: Range<String.Index>?,
+        baseFont: NSFont,
+        baseColor: NSColor,
+        emphasizedFont: NSFont,
+        emphasizedColor: NSColor,
+        spaceKern: CGFloat
+    ) -> NSAttributedString {
+        let attributed = NSMutableAttributedString(
+            string: full,
+            attributes: [
+                .font: baseFont,
+                .foregroundColor: baseColor,
+            ]
+        )
+        if let emphasizedRange {
+            let nsRange = NSRange(emphasizedRange, in: full)
+            attributed.addAttributes(
+                [
+                    .font: emphasizedFont,
+                    .foregroundColor: emphasizedColor,
+                ],
+                range: nsRange
+            )
+            if emphasizedRange.upperBound < full.endIndex,
+               full[emphasizedRange.upperBound] == " " {
+                let spaceRange = NSRange(
+                    emphasizedRange.upperBound..<full.index(after: emphasizedRange.upperBound),
+                    in: full
+                )
+                attributed.addAttribute(.kern, value: spaceKern, range: spaceRange)
+            }
+        }
+        return attributed
     }
 }
 
@@ -1195,6 +1287,35 @@ private nonisolated extension NSColor {
     }
 }
 
+private nonisolated extension NSAppearance {
+    static let highContrastNames: Set<NSAppearance.Name> = [
+        .accessibilityHighContrastAqua,
+        .accessibilityHighContrastDarkAqua,
+        .accessibilityHighContrastVibrantLight,
+        .accessibilityHighContrastVibrantDark,
+    ]
+
+    var resolvedAppearanceName: NSAppearance.Name {
+        let match = bestMatch(from: [
+            .accessibilityHighContrastAqua,
+            .accessibilityHighContrastDarkAqua,
+            .accessibilityHighContrastVibrantLight,
+            .accessibilityHighContrastVibrantDark,
+            .darkAqua,
+            .vibrantDark,
+            .aqua,
+            .vibrantLight,
+        ]) ?? name
+        return Self.highContrastNames.contains(name) && !Self.highContrastNames.contains(match)
+            ? name
+            : match
+    }
+
+    var isHighContrastAppearance: Bool {
+        Self.highContrastNames.contains(resolvedAppearanceName)
+    }
+}
+
 nonisolated extension NSColor {
     /// Resolves monochrome light/dark and standard/high-contrast colors for `appearanceName`.
     static func monochromeColor(
@@ -1224,32 +1345,42 @@ nonisolated extension NSColor {
         highContrastDarkAlpha: CGFloat
     ) -> NSColor {
         NSColor(name: nil) { appearance in
-            let highContrastNames: Set<NSAppearance.Name> = [
-                .accessibilityHighContrastAqua,
-                .accessibilityHighContrastDarkAqua,
-                .accessibilityHighContrastVibrantLight,
-                .accessibilityHighContrastVibrantDark,
-            ]
-            let match = appearance.bestMatch(from: [
-                .accessibilityHighContrastAqua,
-                .accessibilityHighContrastDarkAqua,
-                .accessibilityHighContrastVibrantLight,
-                .accessibilityHighContrastVibrantDark,
-                .darkAqua,
-                .vibrantDark,
-                .aqua,
-                .vibrantLight,
-            ]) ?? appearance.name
-            let resolvedName = highContrastNames.contains(appearance.name) && !highContrastNames.contains(match)
-                ? appearance.name
-                : match
-            return monochromeColor(
-                for: resolvedName,
+            monochromeColor(
+                for: appearance.resolvedAppearanceName,
                 lightAlpha: lightAlpha,
                 darkAlpha: darkAlpha,
                 highContrastLightAlpha: highContrastLightAlpha,
                 highContrastDarkAlpha: highContrastDarkAlpha
             )
         }
+    }
+
+    /// Dynamic label-tinted ink preserving High Contrast boost across appearances.
+    static func dynamicLabel(alpha: CGFloat, highContrastAlpha: CGFloat) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let targetAlpha = appearance.isHighContrastAppearance ? highContrastAlpha : alpha
+            var resolved = NSColor.labelColor
+            appearance.performAsCurrentDrawingAppearance {
+                resolved = (NSColor.labelColor.usingColorSpace(.sRGB) ?? NSColor.labelColor)
+                    .withAlphaComponent(targetAlpha)
+            }
+            return resolved
+        }
+    }
+
+    /// Appearance-resolved label ink equivalent to `dynamicLabel(alpha:highContrastAlpha:)`
+    /// for direct unit testing across standard and `.accessibilityHighContrast*` appearances.
+    static func labelColor(
+        for appearanceName: NSAppearance.Name,
+        alpha: CGFloat,
+        highContrastAlpha: CGFloat
+    ) -> NSColor {
+        monochromeColor(
+            for: appearanceName,
+            lightAlpha: alpha,
+            darkAlpha: alpha,
+            highContrastLightAlpha: highContrastAlpha,
+            highContrastDarkAlpha: highContrastAlpha
+        )
     }
 }

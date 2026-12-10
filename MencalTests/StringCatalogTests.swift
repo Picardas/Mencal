@@ -137,6 +137,22 @@ struct StringCatalogTests {
         }
     }
 
+    @Test func upcomingCompactStringsAreCataloged() throws {
+        let catalog = try #require(catalog)
+        for key in [
+            "Upcoming",
+            " · %lld this week",
+            "menu.header.relativeDate",
+            "All-day",
+            "Until %@",
+            "Tentative",
+            "Pending",
+            "Video call",
+        ] {
+            #expect(catalog.strings[key] != nil, "missing catalog entry: \(key)")
+        }
+    }
+
     @Test func everyLocalizedLiteralInSettingsAndMenuViewsExistsInCatalog() throws {
         let catalog = try #require(catalog)
         let settingsFiles = try StringCatalog.swiftFiles(inSubdirectory: "Settings")
