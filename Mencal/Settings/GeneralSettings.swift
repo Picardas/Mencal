@@ -14,10 +14,13 @@ nonisolated enum HotKeyRecordResult: Equatable, Sendable {
 struct GeneralSettings: View {
     private static let log = Logger(category: "GeneralSettings")
     private static let escapeKeyCode: UInt16 = 53
+    /// Unshifted `.command`-only app shortcuts that must never be captured globally (`H`, `Q`, `W`, `,`, `M`).
+    private static let reservedCommandKeyCodes: Set<UInt16> = [4, 12, 13, 43, 46]
 
     private let defaults: UserDefaults
     /// Whether switching Open at login on is offered: only from Applications in the app, never in tests.
     private let canOfferOpenAtLogin: Bool
+    private let loginItemStatus: () -> SMAppService.Status
 
     @Environment(GlobalHotKey.self) private var globalHotKey: GlobalHotKey?
 
@@ -29,14 +32,20 @@ struct GeneralSettings: View {
 
     @AppStorage(PrefKey.calendarApp) private var calendarApp = PrefDefault.calendarApp
     @AppStorage(PrefKey.calendarKeyboardNavigation) private var calendarKeyboardNavigation = PrefDefault.calendarKeyboardNavigation
-    /// The calendar apps macOS offers, its default, and their icons: looked up when the tab
-    /// appears (which is before the window is first sized, so it opens at the right height) and
-    /// again when Mencal comes to the front, as apps may have been installed. Never in `body`.
+    /// The calendar apps macOS offers, its default, and their icons: looked up off the main
+    /// thread when the tab appears and again when Mencal comes to the front, as apps may have been
+    /// installed. Never in `body`.
     @State private var choices = CalendarAppChoices.empty
+    @State private var appsTask: Task<Void, Never>?
 
-    init(defaults: UserDefaults = .standard, canOfferOpenAtLogin: Bool = Self.isInApplicationsFolder) {
+    init(
+        defaults: UserDefaults = .standard,
+        canOfferOpenAtLogin: Bool = Self.isInApplicationsFolder,
+        loginItemStatus: @escaping () -> SMAppService.Status = { SMAppService.mainApp.status }
+    ) {
         self.defaults = defaults
         self.canOfferOpenAtLogin = canOfferOpenAtLogin
+        self.loginItemStatus = loginItemStatus
         _hotKey = State(initialValue: HotKeyPreference.load(from: defaults))
     }
 
@@ -168,6 +177,8 @@ struct GeneralSettings: View {
         }
         .onDisappear {
             stopRecordingShortcut()
+            appsTask?.cancel()
+            appsTask = nil
         }
         .task {
             for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) {
@@ -234,6 +245,9 @@ struct GeneralSettings: View {
         guard candidate.isValid else {
             return .invalid
         }
+        if hotKeyModifiers == [.command], reservedCommandKeyCodes.contains(keyCode) {
+            return .invalid
+        }
 
         return .record(candidate)
     }
@@ -281,7 +295,14 @@ struct GeneralSettings: View {
     }
 
     private func refreshCalendarApps() {
-        choices = CalendarAppChoices.lookUp()
+        appsTask?.cancel()
+        appsTask = Task {
+            let discovered = await Task.detached(priority: .userInitiated) {
+                CalendarAppChoices.discoverApps()
+            }.value
+            guard !Task.isCancelled else { return }
+            choices = CalendarAppChoices.lookUp(apps: discovered.apps, defaultApp: discovered.defaultApp)
+        }
     }
 
     /// The icon looked up with the apps; never loaded here. Always an `Image`, which the pop-up's
@@ -352,7 +373,7 @@ struct GeneralSettings: View {
     }
 
     private func syncLoginItem() {
-        let status = SMAppService.mainApp.status
+        let status = loginItemStatus()
         launchAtLogin = Self.isRegistered(status)
         if status == .requiresApproval {
             loginItemNote = String(localized: "Waiting for approval in System Settings › General › Login Items.")

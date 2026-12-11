@@ -473,4 +473,65 @@ private func skippedMidnightDay(_ calendar: Calendar) -> Date? {
         let overnight = event(date(calendar, 2026, 11, 20, 20), date(calendar, 2026, 11, 21, 2))
         #expect(!overnight.isAllDayOrMultiDay(in: calendar))
     }
+
+    @Test func eventTimesUseTheLocalesDigits() {
+        let locale = Locale(identifier: "ar_SA@calendar=islamic-umalqura")
+        var arabic = Calendar(identifier: locale.calendar.identifier)
+        arabic.locale = locale
+        arabic.timeZone = TimeZone(identifier: "UTC")!
+        let noon = Date(timeIntervalSince1970: 1_795_348_800)
+        let day = arabic.startOfDay(for: noon)
+        let text = EventLayout.timeText(for: event(day.addingTimeInterval(-3600), noon), on: day, calendar: arabic, locale: locale)
+        #expect(text.contains("١٢"))
+    }
+
+    @Test func theAppAllowsMixedLocalizations() throws {
+        let info: [String: Any]
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            info = Bundle.main.infoDictionary ?? [:]
+        } else {
+            let source = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+                .deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Config/Mencal-Info.plist")
+            let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: source), format: nil)
+            info = try #require(plist as? [String: Any])
+        }
+        #expect(info["CFBundleAllowMixedLocalizations"] as? Bool == true)
+    }
+
+    @Test(arguments: [("en_GB", "Monday"), ("en_US", "Sunday"), ("de_DE", "Montag")])
+    func theWeekStartsOnTheRegionsFirstWeekday(localeID: String, weekday: String) {
+        let region = Locale(identifier: localeID).calendar
+        let cal = Calendar.mencal(firstWeekday: 0, base: region)
+        let first = EventLayout.columnWeekdays(calendar: cal)[0]
+        #expect(cal.standaloneWeekdaySymbols[first - 1] == weekday)
+    }
+
+    @Test func weekdayColumnsWrapAndOverrideFirstWeekday() {
+        let gbRegion = Locale(identifier: "en_GB").calendar
+        let usRegion = Locale(identifier: "en_US").calendar
+        let gbOverridden = Calendar.mencal(firstWeekday: 1, base: gbRegion)
+        #expect(gbOverridden.standaloneWeekdaySymbols[EventLayout.columnWeekdays(calendar: gbOverridden)[0] - 1] == "Sunday")
+        let usOverridden = Calendar.mencal(firstWeekday: 7, base: usRegion)
+        #expect(usOverridden.standaloneWeekdaySymbols[EventLayout.columnWeekdays(calendar: usOverridden)[0] - 1] == "Saturday")
+        #expect(EventLayout.columnWeekdays(calendar: Calendar.mencal(firstWeekday: 4, base: gbRegion)) == [4, 5, 6, 7, 1, 2, 3])
+    }
+
+    @Test func calendarMencalFirstWeekdayOverridesAndRestoresRegionDefault() {
+        var usBase = gregorian("America/New_York", firstWeekday: 1)
+        usBase.minimumDaysInFirstWeek = 1
+        var ukBase = gregorian("Europe/London", firstWeekday: 2)
+        ukBase.minimumDaysInFirstWeek = 4
+
+        for weekday in 1...7 {
+            let usOverridden = Calendar.mencal(firstWeekday: weekday, base: usBase)
+            #expect(usOverridden.firstWeekday == weekday && usOverridden.minimumDaysInFirstWeek == 1 && usOverridden.timeZone == usBase.timeZone)
+            let ukOverridden = Calendar.mencal(firstWeekday: weekday, base: ukBase)
+            #expect(ukOverridden.firstWeekday == weekday && ukOverridden.minimumDaysInFirstWeek == 4 && ukOverridden.timeZone == ukBase.timeZone)
+        }
+        for regionDefault in [PrefDefault.firstWeekday, -1, 8] {
+            #expect(Calendar.mencal(firstWeekday: regionDefault, base: usBase).firstWeekday == 1)
+            #expect(Calendar.mencal(firstWeekday: regionDefault, base: ukBase).firstWeekday == 2)
+        }
+    }
 }

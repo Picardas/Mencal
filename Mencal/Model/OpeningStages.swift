@@ -34,11 +34,6 @@ nonisolated struct OpeningStages: Sendable, Equatable {
     /// Every stage that ran, added up.
     var total: Duration { durations.values.reduce(.zero, +) }
 
-    /// Each moment's offset from `origin` (the click, say); negative when it came first.
-    func offsets(from origin: ContinuousClock.Instant) -> [Moment: Duration] {
-        moments.mapValues { origin.duration(to: $0) }
-    }
-
     /// One line for the log: every stage in the order they run, then the total.
     var line: String {
         let parts = Stage.allCases.map { stage in
@@ -55,11 +50,5 @@ nonisolated struct OpeningStages: Sendable, Equatable {
             / 100_000_000_000_000
         let sign = tenths < 0 ? "-" : ""
         return "\(sign)\(abs(tenths) / 10).\(abs(tenths) % 10)"
-    }
-
-    /// `duration` in seconds, for reports that count in seconds.
-    static func seconds(_ duration: Duration) -> Double {
-        let (seconds, attoseconds) = duration.components
-        return Double(seconds) + Double(attoseconds) / 1e18
     }
 }

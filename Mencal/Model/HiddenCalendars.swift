@@ -42,20 +42,18 @@ nonisolated struct HiddenCalendars: Sendable, Equatable {
             lastSeen = Int(now.timeIntervalSince1970)
         }
 
-        /// The one calendar in `calendars` this record names: by account identifier and title, else
+        /// The one calendar in `prehashed` this record names: by account identifier and title, else
         /// by account name and title; nil when none or several match.
-        func uniqueMatch(in calendars: [CalendarIdentity], salt: Data) -> CalendarIdentity? {
+        func uniqueMatch(
+            in prehashed: [(calendar: CalendarIdentity, sourceTitleHash: String?, nameHash: String)]
+        ) -> CalendarIdentity? {
             if let sourceTitleHash {
-                let bySource = calendars.filter {
-                    HiddenCalendars.sourceTitleHash(for: $0, salt: salt) == sourceTitleHash
-                }
-                if !bySource.isEmpty { return bySource.count == 1 ? bySource[0] : nil }
+                let bySource = prehashed.filter { $0.sourceTitleHash == sourceTitleHash }
+                if !bySource.isEmpty { return bySource.count == 1 ? bySource[0].calendar : nil }
             }
             guard let nameHash else { return nil }
-            let byName = calendars.filter {
-                HiddenCalendars.nameHash(for: $0, salt: salt) == nameHash
-            }
-            return byName.count == 1 ? byName[0] : nil
+            let byName = prehashed.filter { $0.nameHash == nameHash }
+            return byName.count == 1 ? byName[0].calendar : nil
         }
 
         func names(_ calendar: CalendarIdentity, salt: Data) -> Bool {
@@ -89,44 +87,64 @@ nonisolated struct HiddenCalendars: Sendable, Equatable {
 
     /// What the records say about `calendars`: the identifiers hidden now, and the records as they
     /// should be kept (hashes and `lastSeen` filled in, legacy keys of claimed calendars dropped,
-    /// orphans adopted).
+    /// orphans adopted). When `updateRecords` is `false`, claimed records skip SHA-256 rehashing.
     private func resolved(
         with calendars: [CalendarIdentity],
-        now: Date
+        now: Date,
+        updateRecords: Bool
     ) -> (hiddenIDs: Set<String>, records: [Record]) {
         let byID = Dictionary(calendars.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var records = records
         var claimed = Set<String>()
-        // A record whose calendar is there claims it, and takes its current hashes.
+        var hasLegacy = false
+        var hasUnclaimed = false
+
+        // A record whose calendar is there claims it, and takes its current hashes when reconciling.
         for index in records.indices {
-            guard let id = records[index].id, let calendar = byID[id] else { continue }
+            if records[index].isLegacy { hasLegacy = true }
+            guard let id = records[index].id, let calendar = byID[id] else {
+                hasUnclaimed = true
+                continue
+            }
             claimed.insert(id)
-            records[index].fill(from: calendar, salt: salt, now: now)
+            if updateRecords {
+                records[index].fill(from: calendar, salt: salt, now: now)
+            }
         }
         // An old name key for a calendar already claimed by identifier is that calendar's own.
-        let claimedNames = Set(claimed.compactMap { byID[$0].map { Self.nameHash(for: $0, salt: salt) } })
-        records.removeAll { $0.isLegacy && $0.nameHash.map(claimedNames.contains) == true }
+        if hasLegacy {
+            let claimedNames = Set(claimed.compactMap { byID[$0].map { Self.nameHash(for: $0, salt: salt) } })
+            records.removeAll { $0.isLegacy && $0.nameHash.map(claimedNames.contains) == true }
+        }
         // Only then do the orphans adopt, each a calendar of its own.
-        for index in records.indices {
-            if let id = records[index].id, claimed.contains(id) { continue }
-            let free = calendars.filter { !claimed.contains($0.id) }
-            guard let match = records[index].uniqueMatch(in: free, salt: salt) else { continue }
-            claimed.insert(match.id)
-            records[index].fill(from: match, salt: salt, now: now)
+        if hasUnclaimed {
+            let freeHashed = calendars
+                .filter { !claimed.contains($0.id) }
+                .map { ($0, Self.sourceTitleHash(for: $0, salt: salt), Self.nameHash(for: $0, salt: salt)) }
+            for index in records.indices {
+                if let id = records[index].id, claimed.contains(id) { continue }
+                let remaining = freeHashed.filter { !claimed.contains($0.0.id) }
+                guard let match = records[index].uniqueMatch(in: remaining) else { continue }
+                claimed.insert(match.id)
+                if updateRecords {
+                    records[index].fill(from: match, salt: salt, now: now)
+                }
+            }
         }
         return (claimed, records)
     }
 
     /// The identifiers of the calendars in `calendars` that are hidden now.
     func hiddenIDs(among calendars: [CalendarIdentity]) -> Set<String> {
-        resolved(with: calendars, now: Date()).hiddenIDs
+        guard !records.isEmpty, !calendars.isEmpty else { return [] }
+        return resolved(with: calendars, now: Date(), updateRecords: false).hiddenIDs
     }
 
     /// After a sync, the records as they should be kept; nil when nothing changes, and for an
     /// empty list, which a sync in progress can briefly report.
     func reconciled(with calendars: [CalendarIdentity], now: Date = Date()) -> HiddenCalendars? {
         guard !calendars.isEmpty else { return nil }
-        let (claimed, records) = resolved(with: calendars, now: now)
+        let (claimed, records) = resolved(with: calendars, now: now, updateRecords: true)
         let nowTimestamp = Int(now.timeIntervalSince1970)
         var kept: [Record] = []
         kept.reserveCapacity(records.count)
@@ -293,6 +311,8 @@ nonisolated struct HiddenCalendars: Sendable, Equatable {
         digest([account, title], domain: 0x02, salt: salt)
     }
 
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
     private static func digest(_ parts: [String], domain: UInt8, salt: Data) -> String {
         var hasher = SHA256()
         hasher.update(data: salt)
@@ -302,6 +322,15 @@ nonisolated struct HiddenCalendars: Sendable, Equatable {
             withUnsafeBytes(of: UInt64(utf8.count).littleEndian) { hasher.update(bufferPointer: $0) }
             hasher.update(data: utf8)
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        let digest = hasher.finalize()
+        return String(unsafeUninitializedCapacity: 64) { buffer in
+            var index = 0
+            for byte in digest {
+                buffer[index] = hexDigits[Int(byte >> 4)]
+                buffer[index + 1] = hexDigits[Int(byte & 0x0F)]
+                index += 2
+            }
+            return 64
+        }
     }
 }

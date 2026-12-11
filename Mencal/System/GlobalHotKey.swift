@@ -78,12 +78,6 @@ final class GlobalHotKey {
         return ok
     }
 
-    /// Synchronously fires the stored handler for unit/live tests when active and unsuspended.
-    func triggerForTesting() {
-        guard !isSuspended, isRegistered else { return }
-        storedHandler?()
-    }
-
     /// Temporarily suspends active registration without clearing the desired preference or handler.
     func setSuspended(_ suspended: Bool) {
         guard suspended != isSuspended else { return }

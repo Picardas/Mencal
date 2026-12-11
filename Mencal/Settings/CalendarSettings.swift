@@ -146,11 +146,6 @@ struct CalendarSettings: View {
         return calendar.standaloneWeekdaySymbols[calendar.firstWeekday - 1]
     }
 
-    /// Whether selecting `agendaRange` should expand the inline Upcoming section.
-    static func shouldExpandUpcoming(for agendaRange: AgendaRangeMode) -> Bool {
-        agendaRange == .upcomingWeek
-    }
-
     /// Calendars in one section per account (by its identifier, titled with its name), in the
     /// store's order, which keeps each account's calendars together.
     static func sections(_ calendars: [CalendarInfo]) -> [(key: String, account: String, calendars: [CalendarInfo])] {

@@ -38,23 +38,25 @@ actor EventReader: EventReading {
 
     /// All calendars, sorted by account, then title.
     func calendars() -> [CalendarInfo] {
-        eventStore.calendars(for: .event)
-            .map { calendar in
-                CalendarInfo(
-                    id: calendar.calendarIdentifier,
-                    title: DisplayText.line(calendar.title),
-                    account: DisplayText.line(calendar.source?.title ?? ""),
-                    color: Self.color(of: calendar),
-                    identity: Self.identity(of: calendar)
-                )
-            }
-            .sorted { a, b in
-                let byAccount = a.account.localizedStandardCompare(b.account)
-                if byAccount != .orderedSame { return byAccount == .orderedAscending }
-                // Two accounts can share a name: keep each one's calendars together.
-                if a.identity.sourceID != b.identity.sourceID { return a.identity.sourceID < b.identity.sourceID }
-                return a.title.localizedStandardCompare(b.title) == .orderedAscending
-            }
+        Self.sorted(eventStore.calendars(for: .event).map { calendar in
+            CalendarInfo(
+                id: calendar.calendarIdentifier,
+                title: DisplayText.line(calendar.title),
+                account: DisplayText.line(calendar.source?.title ?? ""),
+                color: Self.color(of: calendar),
+                identity: Self.identity(of: calendar)
+            )
+        })
+    }
+
+    static func sorted(_ calendars: [CalendarInfo]) -> [CalendarInfo] {
+        calendars.sorted { a, b in
+            let byAccount = a.account.localizedStandardCompare(b.account)
+            if byAccount != .orderedSame { return byAccount == .orderedAscending }
+            // Two accounts can share a name: keep each one's calendars together.
+            if a.identity.sourceID != b.identity.sourceID { return a.identity.sourceID < b.identity.sourceID }
+            return a.title.localizedStandardCompare(b.title) == .orderedAscending
+        }
     }
 
     /// Event occurrences overlapping `interval` in the calendars not hidden, in display order.
@@ -76,7 +78,7 @@ actor EventReader: EventReading {
             uniquingKeysWith: { first, _ in first }
         )
         let predicate = store.predicateForEvents(withStart: interval.start, end: interval.end, calendars: calendars)
-        let read = CancellableEnumeration.collect({ each in
+        let read = Self.collect({ each in
             withoutActuallyEscaping(each) { each in
                 store.enumerateEvents(matching: predicate) { event, stop in
                     if !each(event) { stop.pointee = true }
@@ -93,13 +95,34 @@ actor EventReader: EventReading {
         return events
     }
 
-    private struct CalendarDetails {
+    /// Collects values from a callback enumeration, stopping as soon as the task is canceled.
+    /// A canceled read gives nil, never a partial list.
+    nonisolated static func collect<Item, Value>(
+        _ enumerate: (_ each: (Item) -> Bool) -> Void,
+        transform: (Item) -> Value?
+    ) -> [Value]? {
+        var values: [Value] = []
+        var isCancelled = false
+        withoutActuallyEscaping(transform) { transform in
+            enumerate { item in
+                if Task.isCancelled {
+                    isCancelled = true
+                    return false
+                }
+                if let value = transform(item) { values.append(value) }
+                return true
+            }
+        }
+        return isCancelled ? nil : values
+    }
+
+    struct CalendarDetails {
         let id: String
         let title: String
         let color: CGColor
     }
 
-    private static func value(of event: EKEvent, details: [String: CalendarDetails]) -> CalendarEvent? {
+    static func value(of event: EKEvent, details: [String: CalendarDetails]) -> CalendarEvent? {
         // EventKit's properties are implicitly unwrapped; skip items caught mid-sync rather than crash:
         // here one without a calendar, start, or end.
         guard let calendar = event.calendar,
@@ -137,7 +160,7 @@ actor EventReader: EventReading {
     }
 
     /// EventKit's participant status as Mencal's own.
-    private static func response(to status: EKParticipantStatus) -> AttendeeResponse {
+    static func response(to status: EKParticipantStatus) -> AttendeeResponse {
         switch status {
         case .accepted: .accepted
         case .declined: .declined

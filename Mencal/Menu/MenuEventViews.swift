@@ -84,6 +84,32 @@ class MenuPillHighlightView: NSView {
         needsDisplay = true
     }
 
+    func shouldHandlePress(at point: CGPoint) -> Bool {
+        bounds.contains(point)
+    }
+
+    func activateOnPress() {}
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard shouldHandlePress(at: point) else { return }
+        setPressed(true)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        setPressed(shouldHandlePress(at: point))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let shouldActivate = shouldHandlePress(at: point)
+        setPressed(false)
+        if shouldActivate {
+            activateOnPress()
+        }
+    }
+
     private func resetHighlightState() {
         guard isHovered || isPressed || isMenuHighlighted else { return }
         isHovered = false
@@ -197,12 +223,6 @@ final class UpcomingDayHeaderView: NSView {
     private static let horizontalInset: CGFloat = 14
     private static let ruleGap: CGFloat = 7
 
-    static var ruleColor: NSColor { HairlineRuleView.ruleColor }
-
-    nonisolated static func ruleColor(for appearanceName: NSAppearance.Name) -> NSColor {
-        HairlineRuleView.ruleSpec.color(for: appearanceName)
-    }
-
     private let fullTitle: String
     private let preferredSize: NSSize
     private let label: NSTextField
@@ -216,7 +236,6 @@ final class UpcomingDayHeaderView: NSView {
     }
 
     var displayedAttributedString: NSAttributedString { label.attributedStringValue }
-    var displayedText: String { label.stringValue }
     var labelFrameInSelf: NSRect { convert(label.alignmentRect(forFrame: label.bounds), from: label) }
     var ruleFrameInSelf: NSRect { convert(ruleView.bounds, from: ruleView) }
 
@@ -376,7 +395,6 @@ final class MenuDisclosureItemView: MenuPillHighlightView {
     private(set) var isExpanded: Bool
     var onToggle: ((Bool) -> Void)?
 
-    var displayedTitleString: String { titleField.attributedStringValue.string }
     var chevronImage: NSImage? { chevronView.image }
 
     override var intrinsicContentSize: NSSize { preferredSize }
@@ -431,29 +449,20 @@ final class MenuDisclosureItemView: MenuPillHighlightView {
         pinPreferredSize(preferredSize)
     }
 
-    override func mouseDown(with event: NSEvent) {
-        setPressed(true)
+    override func activateOnPress() {
+        toggle()
     }
 
-    override func mouseDragged(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        setPressed(bounds.contains(point))
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        let inside = bounds.contains(point)
-        setPressed(false)
-        if inside {
-            toggle()
-        }
-    }
-
-    func toggle() {
-        isExpanded.toggle()
+    func setExpanded(_ expanded: Bool) {
+        guard isExpanded != expanded else { return }
+        isExpanded = expanded
         updateTitleDisplay()
         chevronView.image = Self.chevronImage(expanded: isExpanded, style: style)
         NSAccessibility.post(element: self, notification: .valueChanged)
+    }
+
+    func toggle() {
+        setExpanded(!isExpanded)
         onToggle?(isExpanded)
     }
 
@@ -481,11 +490,25 @@ final class MenuDisclosureItemView: MenuPillHighlightView {
         titleField.attributedStringValue = full
     }
 
-    private static func chevronImage(expanded: Bool, style: Style) -> NSImage? {
+    private static let sectionExpandedChevron = makeChevronImage(expanded: true, style: .section)
+    private static let sectionCollapsedChevron = makeChevronImage(expanded: false, style: .section)
+    private static let subordinateExpandedChevron = makeChevronImage(expanded: true, style: .subordinate)
+    private static let subordinateCollapsedChevron = makeChevronImage(expanded: false, style: .subordinate)
+
+    private static func makeChevronImage(expanded: Bool, style: Style) -> NSImage? {
         let name = expanded ? "chevron.down" : "chevron.forward"
         let config = NSImage.SymbolConfiguration(pointSize: style.chevronPointSize, weight: .medium)
         return NSImage(systemSymbolName: name, accessibilityDescription: nil)?
             .withSymbolConfiguration(config)
+    }
+
+    private static func chevronImage(expanded: Bool, style: Style) -> NSImage? {
+        switch (style, expanded) {
+        case (.section, true): sectionExpandedChevron
+        case (.section, false): sectionCollapsedChevron
+        case (.subordinate, true): subordinateExpandedChevron
+        case (.subordinate, false): subordinateCollapsedChevron
+        }
     }
 
     // MARK: - Accessibility
@@ -514,6 +537,10 @@ final class EventMenuItemView: MenuPillHighlightView, MenuEventRowView {
     private static let singleLineHeight: CGFloat = 40
     private static let twoLineHeight: CGFloat = 54
 
+    static func rowHeight(hasLocation: Bool) -> CGFloat {
+        hasLocation ? twoLineHeight : singleLineHeight
+    }
+
     override var pillCornerRadius: CGFloat { 10 }
 
     let event: CalendarEvent
@@ -535,8 +562,6 @@ final class EventMenuItemView: MenuPillHighlightView, MenuEventRowView {
     var renderedBadgeTitles: [String] {
         titleRow.arrangedSubviews.compactMap { ($0 as? MenuCapsuleBadgeView)?.title }
     }
-    var colorBarFrame: CGRect { barView.frame }
-    var colorBarColor: NSColor? { barView.color }
 
     override var intrinsicContentSize: NSSize { preferredSize }
 
@@ -561,11 +586,7 @@ final class EventMenuItemView: MenuPillHighlightView, MenuEventRowView {
         self.onOpenEvent = onOpenEvent
         self.onJoinMeeting = onJoinMeeting
 
-        let participationTitle: String? = switch event.participation {
-        case .tentative: String(localized: "Tentative")
-        case .pending: String(localized: "Pending")
-        case .accepted, .unknown: nil
-        }
+        let participationTitle = event.participationBadgeTitle
         self.statusBadgeTitle = participationTitle
 
         let height = subtitleLines.count <= 1 ? Self.singleLineHeight : Self.twoLineHeight
@@ -676,28 +697,13 @@ final class EventMenuItemView: MenuPillHighlightView, MenuEventRowView {
         pinPreferredSize(preferredSize)
     }
 
-    override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        if let joinButton, !joinButton.isHidden, joinButton.frame.contains(point) {
-            return
-        }
-        setPressed(true)
+    override func shouldHandlePress(at point: CGPoint) -> Bool {
+        let insideJoin = joinButton.map { !$0.isHidden && $0.frame.contains(point) } ?? false
+        return bounds.contains(point) && !insideJoin
     }
 
-    override func mouseDragged(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        let insideJoin = joinButton.map { !$0.isHidden && $0.frame.contains(point) } ?? false
-        setPressed(bounds.contains(point) && !insideJoin)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        let insideJoin = joinButton.map { !$0.isHidden && $0.frame.contains(point) } ?? false
-        let shouldOpen = bounds.contains(point) && !insideJoin
-        setPressed(false)
-        if shouldOpen {
-            openEvent()
-        }
+    override func activateOnPress() {
+        openEvent()
     }
 
     func openEvent() {
@@ -768,23 +774,7 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
         highContrastLightAlpha: 0.30,
         highContrastDarkAlpha: 0.30
     )
-    static var tickColor: NSColor { tickSpec.dynamicColor }
-
-    nonisolated static func tickColor(for appearanceName: NSAppearance.Name) -> NSColor {
-        tickSpec.color(for: appearanceName)
-    }
-
-    nonisolated static func titleColor(
-        for appearanceName: NSAppearance.Name,
-        participation: ParticipationStatus
-    ) -> NSColor {
-        let isUnconfirmed = participation == .tentative || participation == .pending
-        return NSColor.labelColor(
-            for: appearanceName,
-            alpha: isUnconfirmed ? 0.80 : 0.90,
-            highContrastAlpha: isUnconfirmed ? 0.95 : 1.0
-        )
-    }
+    private static let tickColor = tickSpec.dynamicColor
 
     private static let horizontalInset: CGFloat = 14
     private static let verticalBarInset: CGFloat = 6
@@ -792,6 +782,12 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
     private static let barToContentGap: CGFloat = 8.5
     private static let singleLineHeight: CGFloat = 28
     private static let withCalendarLineHeight: CGFloat = 38
+
+    private static let videoSymbolImage: NSImage? = {
+        let config = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .regular)
+        return NSImage(systemSymbolName: "video.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(config)
+    }()
 
     override var pillCornerRadius: CGFloat { 8 }
 
@@ -815,23 +811,16 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
 
     override var intrinsicContentSize: NSSize { preferredSize }
 
-    var displayedTitle: String { titleLabel.stringValue }
     var hasVideoIcon: Bool { videoIconView != nil }
     var hasSeparatorTick: Bool { separatorTick != nil }
-    var displayedVenueText: String? { venueLabel?.stringValue }
     var displayedCalendarTitle: String? { calendarLabel?.stringValue }
     var renderedBadgeTitles: [String] {
         titleStack.arrangedSubviews.compactMap { ($0 as? MenuCapsuleBadgeView)?.title }
     }
     var colorBarFrame: CGRect { barView.frame }
-    var colorBarColor: NSColor? { barView.color }
-    var titleTextColor: NSColor? { titleLabel.textColor }
-    var titleFont: NSFont? { titleLabel.font }
-    var separatorTickColor: NSColor? { separatorTick?.color }
     var titleLabelFrameInSelf: NSRect { convert(titleLabel.alignmentRect(forFrame: titleLabel.bounds), from: titleLabel) }
     var timeLabelFrameInSelf: NSRect { convert(timeLabel.alignmentRect(forFrame: timeLabel.bounds), from: timeLabel) }
     var venueLabelFrameInSelf: NSRect? { venueLabel.map { convert($0.alignmentRect(forFrame: $0.bounds), from: $0) } }
-    var videoIconFrameInSelf: NSRect? { videoIconView.map { convert($0.bounds, from: $0) } }
     var separatorTickFrameInSelf: CGRect? { separatorTick.map { convert($0.bounds, from: $0) } }
 
     init(
@@ -851,11 +840,7 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
         let resolvedVenue = venueText.flatMap { $0.isEmpty ? nil : $0 }
         self.venueText = resolvedVenue
         self.onOpenEvent = onOpenEvent
-        let participationTitle: String? = switch event.participation {
-        case .tentative: String(localized: "Tentative")
-        case .pending: String(localized: "Pending")
-        case .accepted, .unknown: nil
-        }
+        let participationTitle = event.participationBadgeTitle
         self.statusBadgeTitle = participationTitle
 
         let showCalendarLine = namesCalendar && !event.calendarTitle.isEmpty
@@ -908,9 +893,7 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
         var includedVideo: NSImageView?
         if event.meetingURL != nil {
             let iconView = NSImageView()
-            let config = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .regular)
-            iconView.image = NSImage(systemSymbolName: "video.fill", accessibilityDescription: nil)?
-                .withSymbolConfiguration(config)
+            iconView.image = Self.videoSymbolImage
             iconView.contentTintColor = .tertiaryLabelColor
             iconView.imageScaling = .scaleProportionallyDown
             iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -1091,22 +1074,8 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
         pinPreferredSize(preferredSize)
     }
 
-    override func mouseDown(with event: NSEvent) {
-        setPressed(true)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        setPressed(bounds.contains(point))
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        let shouldOpen = bounds.contains(point)
-        setPressed(false)
-        if shouldOpen {
-            openEvent()
-        }
+    override func activateOnPress() {
+        openEvent()
     }
 
     func openEvent() {
@@ -1261,16 +1230,6 @@ private nonisolated struct MonochromeSpec: Sendable {
             highContrastDarkAlpha: highContrastDarkAlpha
         )
     }
-
-    func color(for appearanceName: NSAppearance.Name) -> NSColor {
-        NSColor.monochromeColor(
-            for: appearanceName,
-            lightAlpha: lightAlpha,
-            darkAlpha: darkAlpha,
-            highContrastLightAlpha: highContrastLightAlpha,
-            highContrastDarkAlpha: highContrastDarkAlpha
-        )
-    }
 }
 
 private nonisolated extension NSColor {
@@ -1366,21 +1325,5 @@ nonisolated extension NSColor {
             }
             return resolved
         }
-    }
-
-    /// Appearance-resolved label ink equivalent to `dynamicLabel(alpha:highContrastAlpha:)`
-    /// for direct unit testing across standard and `.accessibilityHighContrast*` appearances.
-    static func labelColor(
-        for appearanceName: NSAppearance.Name,
-        alpha: CGFloat,
-        highContrastAlpha: CGFloat
-    ) -> NSColor {
-        monochromeColor(
-            for: appearanceName,
-            lightAlpha: alpha,
-            darkAlpha: alpha,
-            highContrastLightAlpha: highContrastAlpha,
-            highContrastDarkAlpha: highContrastAlpha
-        )
     }
 }

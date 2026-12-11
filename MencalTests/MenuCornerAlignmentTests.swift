@@ -1,8 +1,31 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ObjectiveC
 import Testing
 @testable import Mencal
+
+private func currentPositioningRect(of menu: NSMenu) -> CGRect? {
+    guard case .resolved(let implName, let context, let contextName) = MenuCornerAlignment.resolveContext(of: menu),
+          implName == MenuCornerAlignment.implClassName,
+          contextName == MenuCornerAlignment.contextClassName
+    else { return nil }
+    let selector = NSSelectorFromString("positioningRect")
+    let contextClass: AnyClass = type(of: context)
+    guard ObjCSignature.matches(
+        contextClass,
+        selector,
+        returns: MenuCornerAlignment.rectEncoding,
+        arguments: []
+    ),
+    let method = class_getInstanceMethod(contextClass, selector) else {
+        return nil
+    }
+    let imp = method_getImplementation(method)
+    typealias GetRectIMP = @convention(c) (AnyObject, Selector) -> NSRect
+    let getPositioningRect = unsafeBitCast(imp, to: GetRectIMP.self)
+    return getPositioningRect(context, selector)
+}
 
 /// An impl AppKit didn't make: the traced method shape on the wrong class.
 private nonisolated final class DecoyMenuImpl: NSObject {
@@ -79,17 +102,17 @@ private nonisolated final class DecoyImplMenu: NSMenu {
     @Test func applyOnUnopenedMenuWithoutImplSafelyNoOps() {
         withTestDefaults { defaults in
             let menu = NSMenu(title: "Unopened")
-            #expect(MenuCornerAlignment.currentPositioningRect(of: menu) == nil)
+            #expect(currentPositioningRect(of: menu) == nil)
 
             MenuCornerAlignment.apply(
                 to: menu,
                 positioningRect: CGRect(x: 12, y: 0, width: 80, height: 22),
                 defaults: defaults
             )
-            #expect(MenuCornerAlignment.currentPositioningRect(of: menu) == nil)
+            #expect(currentPositioningRect(of: menu) == nil)
 
             MenuCornerAlignment.apply(to: menu, positioningRect: nil, defaults: defaults)
-            #expect(MenuCornerAlignment.currentPositioningRect(of: menu) == nil)
+            #expect(currentPositioningRect(of: menu) == nil)
 
             defaults.set(true, forKey: PrefKey.disableCornerAlignment)
             MenuCornerAlignment.apply(
@@ -97,7 +120,7 @@ private nonisolated final class DecoyImplMenu: NSMenu {
                 positioningRect: CGRect(x: 12, y: 0, width: 80, height: 22),
                 defaults: defaults
             )
-            #expect(MenuCornerAlignment.currentPositioningRect(of: menu) == nil)
+            #expect(currentPositioningRect(of: menu) == nil)
         }
     }
 
@@ -109,7 +132,7 @@ private nonisolated final class DecoyImplMenu: NSMenu {
                 positioningRect: CGRect(x: 12, y: 0, width: 80, height: 22),
                 defaults: defaults
             )
-            #expect(MenuCornerAlignment.currentPositioningRect(of: menu) == nil)
+            #expect(currentPositioningRect(of: menu) == nil)
             #expect(menu.decoy.contextReads == 0)
         }
     }

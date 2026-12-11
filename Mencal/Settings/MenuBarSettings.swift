@@ -126,6 +126,14 @@ struct MenuBarSettings: View {
             }
         }
         .settingsPane()
+        .onDisappear {
+            loadedSnapshot = nil
+        }
+        .onChange(of: store.isScreenLocked) { _, locked in
+            if locked {
+                loadedSnapshot = nil
+            }
+        }
         .task(id: nextEventTaskKey) {
             await loadTodayEventsIfNeeded()
         }

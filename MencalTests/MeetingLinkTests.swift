@@ -60,6 +60,10 @@ import Testing
         "https://facetime.apple.com/",
         "https://facetime.apple.com/other",
         "https://facetime.apple.com/join-fake",
+        "https://facetime.apple.com/join/../settings",
+        "https://facetime.apple.com/join/%2e%2e/settings",
+        "zoommtg://zoom.us/settings?foo=bar",
+        "zoommtg://zoom.us/join/../start?confno=1",
         "https://zoom.us\\@evil.com/j/123456789",
         "https://evil.com\\zoom.us/j/123456789",
         "https://zoom.us\u{0007}.evil.com/j/123456789",
@@ -144,8 +148,10 @@ import Testing
     }
 
     @Test func zoomClientLinksPassTheirQueryToZoom() throws {
-        let url = try #require(URL(string: "zoommtg://zoom.us/join?action=join&confno=123&pwd=abc"))
-        #expect(MeetingLink.validated(url) == url)
+        for raw in ["zoommtg://zoom.us/join?action=join&confno=123&pwd=abc", "zoommtg://zoom.us?action=join&confno=123"] {
+            let url = try #require(URL(string: raw))
+            #expect(MeetingLink.validated(url) == url)
+        }
     }
 
     @Test func rejectsEmbeddedAllowedURLInsideUntrustedToken() {

@@ -22,7 +22,7 @@ nonisolated struct NextEventSummary: Equatable, Sendable {
         calendar: Calendar = .autoupdatingCurrent,
         maxTitleLength: Int = defaultMaxTitleLength
     ) -> NextEventSummary? {
-        let tomorrowStart = nextDayStart(after: calendar.startOfDay(for: now), calendar: calendar)
+        let tomorrowStart = EventLayout.nextDay(after: calendar.startOfDay(for: now), calendar: calendar)
         let candidates = events
             .filter { !$0.isAllDayOrMultiDay(in: calendar) && $0.end > now && $0.start < tomorrowStart }
             .sorted(by: CalendarStore.displayOrder)
@@ -104,14 +104,60 @@ nonisolated struct NextEventSummary: Equatable, Sendable {
             comment: "Menu bar label for an upcoming event in hours and minutes: event title and countdown"
         )
     }
+}
 
-    private static func nextDayStart(after day: Date, calendar: Calendar) -> Date {
-        if let end = calendar.dateInterval(of: .day, for: day)?.end,
-           end > day, end.timeIntervalSince(day) <= 26 * 60 * 60 {
-            return end
+/// Decides whether the menu bar's minute-resolution timer should run.
+nonisolated enum MenuBarTickPolicy {
+    /// Minute ticks run only while the screen is unlocked and awake, and either the menu bar
+    /// shows an active next-event countdown or the menu is currently tracking.
+    static func shouldTickMinutes(
+        displayMode: MenuBarDisplayMode,
+        hasNextEvent: Bool = true,
+        isMenuTracking: Bool,
+        isScreenLocked: Bool,
+        isAsleep: Bool = false
+    ) -> Bool {
+        !isScreenLocked && !isAsleep && ((displayMode == .nextEvent && hasNextEvent) || isMenuTracking)
+    }
+}
+
+/// Tracks the menu bar's next-event read: one read per (today, revision) key, never repeated once
+/// it finished, but retried if it was canceled before finishing.
+nonisolated struct NextEventLoadState: Equatable, Sendable {
+    struct Key: Equatable, Sendable {
+        let interval: DateInterval
+        let revision: Int
+    }
+
+    private(set) var pendingKey: Key?
+    private(set) var lastAttemptedKey: Key?
+
+    /// Whether to start a read for `key`; when true, records it as pending and attempted.
+    mutating func begin(_ key: Key) -> Bool {
+        guard pendingKey != key, lastAttemptedKey != key else { return false }
+        pendingKey = key
+        lastAttemptedKey = key
+        return true
+    }
+
+    /// The read for `key` finished: it stays attempted. Ignored unless `key` is pending.
+    mutating func finish(_ key: Key) {
+        guard pendingKey == key else { return }
+        pendingKey = nil
+    }
+
+    /// Cancels the in-flight read, if any. A canceled read never ran, so it doesn't count as an
+    /// attempt and the same key may be read again.
+    mutating func cancel() {
+        if let pendingKey, pendingKey == lastAttemptedKey {
+            lastAttemptedKey = nil
         }
-        var gregorian = Calendar(identifier: .gregorian)
-        gregorian.timeZone = calendar.timeZone
-        return gregorian.dateInterval(of: .day, for: day)?.end ?? day.addingTimeInterval(24 * 60 * 60)
+        pendingKey = nil
+    }
+
+    /// Calendar data, access, or the lock state changed, or a cached read answered: any key may
+    /// be read again.
+    mutating func reset() {
+        lastAttemptedKey = nil
     }
 }

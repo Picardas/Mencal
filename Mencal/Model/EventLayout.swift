@@ -29,10 +29,24 @@ struct DayEvents: Equatable {
         guard limit > 0 else { return [] }
         var seen = Set<String>()
         var colors: [CGColor] = []
-        let prioritized = timed.filter { !$0.isAllDayOrMultiDay(in: calendar) }
-            + timed.filter { $0.isAllDayOrMultiDay(in: calendar) }
-            + allDay
-        for event in prioritized where seen.insert(event.calendarID).inserted {
+        var deferred: [CalendarEvent] = []
+        for event in timed {
+            if event.isAllDayOrMultiDay(in: calendar) {
+                if deferred.count < limit,
+                   !seen.contains(event.calendarID),
+                   !deferred.contains(where: { $0.calendarID == event.calendarID }) {
+                    deferred.append(event)
+                }
+            } else if seen.insert(event.calendarID).inserted {
+                colors.append(event.color)
+                if colors.count == limit { return colors }
+            }
+        }
+        for event in deferred where seen.insert(event.calendarID).inserted {
+            colors.append(event.color)
+            if colors.count == limit { return colors }
+        }
+        for event in allDay where seen.insert(event.calendarID).inserted {
             colors.append(event.color)
             if colors.count == limit { break }
         }
@@ -79,7 +93,7 @@ enum EventLayout {
     /// The start of the day after `day` (a start of day). A day's interval
     /// ends at the next day's start, even where midnight is skipped for
     /// daylight saving.
-    static func nextDay(after day: Date, calendar: Calendar) -> Date {
+    nonisolated static func nextDay(after day: Date, calendar: Calendar) -> Date {
         if let end = calendar.dateInterval(of: .day, for: day)?.end,
            end > day, end.timeIntervalSince(day) <= 26 * 60 * 60 {
             return end

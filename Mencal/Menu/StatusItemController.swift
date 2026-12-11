@@ -46,23 +46,19 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private var keyMonitor: Any?
     private var hotKeyMonitor: Any?
     private var terminateObserver: (any NSObjectProtocol)?
+    private var activeObserver: (any NSObjectProtocol)?
 
     private var tickerTask: Task<Void, Never>?
     private var defaultsTask: Task<Void, Never>?
     private var storeTask: Task<Void, Never>?
     private var nextEventLoadTask: Task<Void, Never>?
+    private var calendarAppTask: Task<Void, Never>?
+    private var cachedCalendarApp: CalendarApp?
+    private var lastChosenCalendarAppID: String?
     private var nextEventLoad = NextEventLoadState()
+    private var hasNextEvent = false
     private var renderedIconDay: Int?
     private var showingFallbackIcon = false
-
-    var attachedStatusItem: NSStatusItem { statusItem }
-    var attachedMenu: NSMenu { menu }
-    var calendarMenuItem: NSMenuItem { calendarItem }
-    var footerAnchorItem: NSMenuItem { settingsItem }
-    var agendaEndSeparator: NSMenuItem { eventsEndSeparator }
-    var agendaSessionForTesting: MenuAgendaSession { agendaSession }
-    var hasActiveKeyMonitor: Bool { keyMonitor != nil }
-    var hasActiveHotKeyMonitor: Bool { hotKeyMonitor != nil }
 
     private static let log = Logger(category: "StatusItemController")
     private static let signposter = OSSignposter(subsystem: "com.picardas.Mencal", category: "Opening")
@@ -89,6 +85,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
         updateLabel()
         syncHotKey()
+        refreshCalendarApp()
 
         terminateObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
@@ -99,6 +96,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 MainActor.assumeIsolated { self?.hotKey.unregister() }
             } else {
                 Task { @MainActor [weak self] in self?.hotKey.unregister() }
+            }
+        }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.refreshCalendarApp() }
+            } else {
+                Task { @MainActor [weak self] in self?.refreshCalendarApp() }
             }
         }
 
@@ -113,13 +121,20 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 guard let self else { continue }
                 self.updateLabel()
                 self.syncHotKey()
-                self.syncMinuteTicks()
+                let chosen = self.defaults.string(forKey: PrefKey.calendarApp) ?? PrefDefault.calendarApp
+                if chosen != self.lastChosenCalendarAppID {
+                    self.refreshCalendarApp()
+                }
             }
         }
         storeTask = Task { [weak self, store] in
-            for await _ in Observations({ (store.access, store.revision, store.isScreenLocked) }) {
-                self?.nextEventLoad.reset()
-                self?.updateLabel()
+            for await _ in Observations({ (store.access, store.revision, store.isScreenLocked, store.isAsleep) }) {
+                guard let self else { continue }
+                if store.isScreenLocked {
+                    self.menu.cancelTracking()
+                }
+                self.nextEventLoad.reset()
+                self.updateLabel()
             }
         }
     }
@@ -129,9 +144,13 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         defaultsTask?.cancel()
         storeTask?.cancel()
         nextEventLoadTask?.cancel()
+        calendarAppTask?.cancel()
         removeMenuMonitors()
         if let terminateObserver {
             NotificationCenter.default.removeObserver(terminateObserver)
+        }
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
         }
         hotKey.unregister()
         menu.cancelTracking()
@@ -202,10 +221,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
         let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
         guard targetScreen.frame.intersects(anchor) else { return .zero }
-        let fallbackWidth = MonthGrid.width(
-            showWeekNumbers: defaults.bool(forKey: PrefKey.showWeekNumbers)
-        ) + CalendarMenuView.horizontalPadding * 2
-        let estimatedWidth = max(menu.size.width, calendarItem.view?.frame.width ?? 0, fallbackWidth)
+        let estimatedWidth = max(menu.size.width, calendarItem.view?.frame.width ?? 0, defaultMenuWidth)
         let isRTL = button.userInterfaceLayoutDirection == .rightToLeft
         return Self.confinementRect(
             forAnchor: anchor,
@@ -310,12 +326,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
         time(.ticker) { ticker.refresh() }
         time(.calendarApp) {
-            let app = CalendarApp.current(defaults: defaults)
+            let app = cachedCalendarApp ?? .appleCalendar
             openingApp = app
-            let calendarWidth = MonthGrid.width(
-                showWeekNumbers: defaults.bool(forKey: PrefKey.showWeekNumbers)
-            ) + CalendarMenuView.horizontalPadding * 2
-            openItem.title = TextFitter(menuWidth: calendarWidth).topLevelTitle(app.openTitle)
+            openItem.title = TextFitter(menuWidth: defaultMenuWidth).topLevelTitle(app.openTitle)
+            refreshCalendarApp(updateOpenMenu: true)
         }
         let view = time(.hostingView) {
             let dismiss = DismissMenuAction { [weak self] in self?.menu.cancelTracking() }
@@ -398,7 +412,24 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     @objc private func openCalendar() {
-        (openingApp ?? .current(defaults: defaults)).open()
+        (openingApp ?? cachedCalendarApp ?? .current(defaults: defaults)).open()
+    }
+
+    private func refreshCalendarApp(updateOpenMenu: Bool = false) {
+        let chosen = defaults.string(forKey: PrefKey.calendarApp) ?? PrefDefault.calendarApp
+        lastChosenCalendarAppID = chosen
+        calendarAppTask?.cancel()
+        calendarAppTask = Task { [weak self] in
+            let app = await Task.detached(priority: .utility) {
+                CalendarApp.current(chosenBundleID: chosen)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.cachedCalendarApp = app
+            if updateOpenMenu, self.opening.isPrepared || self.opening.isTracking {
+                self.openingApp = app
+                self.openItem.title = TextFitter(menuWidth: self.defaultMenuWidth).topLevelTitle(app.openTitle)
+            }
+        }
     }
 
     // MARK: - Event items
@@ -467,14 +498,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
               let earlierRows = parts.earlierRows,
               menu.index(of: disclosure) >= 0
         else { return }
-        session.toggleDisclosure(
+        if !session.toggleDisclosure(
             after: disclosure,
             in: menu,
             isExpanded: true,
             maxHeight: maxHeight,
             metrics: metrics,
             rows: earlierRows
-        )
+        ) {
+            session.clearEarlierExpanded()
+            (disclosure.view as? MenuDisclosureItemView)?.setExpanded(false)
+        }
     }
 
     private static func fitSections(
@@ -509,37 +543,49 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             + (separator.menu === menu ? metrics.separatorHeight : 0)
         let fixedHeight = menu.size.height - currentAgendaHeight
 
-        func predictedFits(_ items: [NSMenuItem]) -> Bool {
-            fixedHeight + metrics.height(of: items) + (items.isEmpty ? 0 : metrics.separatorHeight) <= targetMax
+        func predictedFits(limit: Int, maxUpcomingRows: Int, includeUpcomingSection: Bool) -> Bool {
+            let itemsHeight = parts.predictedHeight(
+                limit: limit,
+                maxUpcomingRows: maxUpcomingRows,
+                includeUpcomingSection: includeUpcomingSection,
+                metrics: metrics
+            )
+            let hasAny = itemsHeight > 0
+            return fixedHeight + itemsHeight + (hasAny ? metrics.separatorHeight : 0) <= targetMax
         }
 
         var todayLimit = DayEventMenuItems.maxShownEvents
-        var chosen = parts.items(limit: todayLimit, maxUpcomingRows: upcomingRowsLimit)
 
-        if !predictedFits(chosen) {
+        if !predictedFits(limit: todayLimit, maxUpcomingRows: upcomingRowsLimit, includeUpcomingSection: true) {
             if parts.isUpcomingExpanded {
                 todayLimit = start
-                chosen = parts.items(limit: start, maxUpcomingRows: upcomingRowsLimit)
-                while upcomingRowsLimit > 0, !predictedFits(chosen) {
+                while upcomingRowsLimit > 0,
+                      !predictedFits(limit: start, maxUpcomingRows: upcomingRowsLimit, includeUpcomingSection: true) {
                     upcomingRowsLimit -= 1
-                    chosen = parts.items(limit: start, maxUpcomingRows: upcomingRowsLimit)
+                }
+                if !predictedFits(limit: start, maxUpcomingRows: upcomingRowsLimit, includeUpcomingSection: true) {
+                    includeUpcoming = false
+                    upcomingRowsLimit = 0
                 }
             } else {
                 todayLimit = start
                 includeUpcoming = false
-                chosen = parts.items(limit: start, includeUpcomingSection: false)
             }
 
-            if start > 0, !predictedFits(chosen) {
+            if start > 0, !predictedFits(limit: todayLimit, maxUpcomingRows: upcomingRowsLimit, includeUpcomingSection: includeUpcoming) {
                 upcomingRowsLimit = 0
                 includeUpcoming = false
-                todayLimit = DayEventMenuItems.fittingLimit(start: start) { candidate in
-                    predictedFits(parts.items(limit: candidate, maxUpcomingRows: 0, includeUpcomingSection: false))
+                todayLimit = DayAgendaLogic.largestFittingCount(upTo: start) { candidate in
+                    predictedFits(limit: candidate, maxUpcomingRows: 0, includeUpcomingSection: false)
                 }
-                chosen = parts.items(limit: todayLimit, maxUpcomingRows: 0, includeUpcomingSection: false)
             }
         }
 
+        let chosen = parts.items(
+            limit: todayLimit,
+            maxUpcomingRows: upcomingRowsLimit,
+            includeUpcomingSection: includeUpcoming
+        )
         session.replace(with: chosen, in: menu, before: anchor, separator: separator)
 
         let limitHeight = hardMaxHeight ?? targetMax
@@ -549,24 +595,43 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             )
             if parts.isUpcomingExpanded, includeUpcoming {
                 while upcomingRowsLimit > 0, menu.size.height > limitHeight {
+                    guard session.popLastVisibleItem(in: menu, before: separator) != nil else { break }
                     upcomingRowsLimit -= 1
-                    chosen = parts.items(limit: todayLimit, maxUpcomingRows: upcomingRowsLimit)
-                    session.replace(with: chosen, in: menu, before: anchor, separator: separator)
                 }
             }
-            if includeUpcoming, (!parts.isUpcomingExpanded || upcomingRowsLimit > 0), menu.size.height > limitHeight {
+            if includeUpcoming, menu.size.height > limitHeight || (parts.isUpcomingExpanded && upcomingRowsLimit == 0) {
                 includeUpcoming = false
                 upcomingRowsLimit = 0
-                chosen = parts.items(limit: todayLimit, maxUpcomingRows: 0, includeUpcomingSection: false)
-                session.replace(with: chosen, in: menu, before: anchor, separator: separator)
+                if let upcomingSeparator = parts.upcomingSeparator, upcomingSeparator.menu === menu {
+                    session.removeTrackedItems(startingAt: upcomingSeparator, before: separator, in: menu)
+                }
             }
             if todayLimit > 0, start > 0, menu.size.height > limitHeight {
                 let fallbackStart = min(start, todayLimit) - 1
+                var trailingPlaceholder: NSMenuItem?
+                if parts.beyondCap == 0 && todayLimit >= start {
+                    let placeholder = NSMenuItem(title: DayAgendaLogic.moreLabel(count: 1), action: nil, keyEquivalent: "")
+                    session.insertItemInPlace(placeholder, in: menu, before: separator)
+                    trailingPlaceholder = placeholder
+                } else {
+                    let sepIndex = menu.index(of: separator)
+                    if sepIndex > 0 {
+                        trailingPlaceholder = menu.items[sepIndex - 1]
+                    }
+                }
                 for candidate in stride(from: fallbackStart, through: 0, by: -1) {
                     todayLimit = candidate
-                    chosen = parts.items(limit: candidate, maxUpcomingRows: 0, includeUpcomingSection: false)
-                    session.replace(with: chosen, in: menu, before: anchor, separator: separator)
+                    session.removeItemInPlace(parts.rows[candidate], from: menu)
+                    if let trailingPlaceholder {
+                        trailingPlaceholder.title = DayAgendaLogic.moreLabel(count: (start - candidate) + parts.beyondCap)
+                    }
                     if menu.size.height <= limitHeight { break }
+                }
+                if let trailingPlaceholder {
+                    session.removeItemInPlace(trailingPlaceholder, from: menu)
+                    for item in parts.trailing(todayLimit) {
+                        session.insertItemInPlace(item, in: menu, before: separator)
+                    }
                 }
             }
             if menu.size.height > limitHeight {
@@ -580,7 +645,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
            let upcomingDisclosure = parts.upcomingDisclosure,
            menu.index(of: upcomingDisclosure) >= 0 {
             let visible = parts.visibleUpcomingItems(maxRows: upcomingRowsLimit)
-            session.registerExpanded(visible, for: upcomingDisclosure)
+            session.registerExpanded(
+                visible,
+                for: upcomingDisclosure,
+                isTruncated: upcomingRowsLimit < parts.totalUpcomingGroupRows
+            )
         }
     }
 
@@ -589,7 +658,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         textFitter = fitter
         let bars = barImages ?? BarImages()
         barImages = bars
-        let app = openingApp ?? .current(defaults: defaults)
+        let app = openingApp ?? cachedCalendarApp ?? .appleCalendar
         let upcomingExpanded = MenuAgendaSession.isUpcomingExpanded(defaults: defaults)
         let day = selection.day
         return DayEventMenuItems.parts(
@@ -603,15 +672,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             openEvent: #selector(openEvent(_:)),
             openCalendar: #selector(openCalendar),
             onOpenEvent: { [weak self, defaults] event in
-                (self?.openingApp ?? .current(defaults: defaults)).show(event)
+                (self?.openingApp ?? self?.cachedCalendarApp ?? .current(defaults: defaults)).show(event)
             },
             onJoinMeeting: { url in
                 MeetingLinkOpener.open(url)
             },
             onToggleEarlier: { [weak self] disclosureItem, isExpanded, rows in
                 guard let self else { return }
-                self.agendaSession.setEarlierExpanded(isExpanded, for: day)
-                self.agendaSession.toggleDisclosure(
+                let didToggle = self.agendaSession.toggleDisclosure(
                     after: disclosureItem,
                     in: self.menu,
                     isExpanded: isExpanded,
@@ -619,11 +687,16 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                     metrics: self.resolvedHeightMetrics(),
                     rows: rows
                 )
+                if didToggle {
+                    self.agendaSession.setEarlierExpanded(isExpanded, for: day)
+                } else {
+                    self.agendaSession.setEarlierExpanded(false, for: day)
+                    (disclosureItem.view as? MenuDisclosureItemView)?.setExpanded(false)
+                }
             },
             onToggleUpcoming: { [weak self, defaults] disclosureItem, isExpanded, rows in
-                MenuAgendaSession.setUpcomingExpanded(isExpanded, defaults: defaults)
                 guard let self else { return }
-                self.agendaSession.toggleDisclosure(
+                let didToggle = self.agendaSession.toggleDisclosure(
                     after: disclosureItem,
                     in: self.menu,
                     isExpanded: isExpanded,
@@ -631,6 +704,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                     metrics: self.resolvedHeightMetrics(),
                     rows: rows
                 )
+                if didToggle {
+                    MenuAgendaSession.setUpcomingExpanded(isExpanded, defaults: defaults)
+                } else {
+                    (disclosureItem.view as? MenuDisclosureItemView)?.setExpanded(false)
+                }
             }
         )
     }
@@ -667,21 +745,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         agendaSession.replace(with: items, in: menu, before: settingsItem, separator: eventsEndSeparator)
     }
 
-    /// Swaps the selected day's items before `anchor` (followed by `separator`), detaching
-    /// `separator` instead of setting `isHidden` when `new` is empty.
-    static func replace(
-        _ old: [NSMenuItem],
-        with new: [NSMenuItem],
-        in menu: NSMenu,
-        before anchor: NSMenuItem,
-        separator: NSMenuItem
-    ) {
-        MenuAgendaSession.swapItems(old, with: new, in: menu, before: anchor, separator: separator)
-    }
-
     @objc private func openEvent(_ sender: NSMenuItem) {
         guard let event = sender.representedObject as? CalendarEvent else { return }
-        (openingApp ?? .current(defaults: defaults)).show(event)
+        (openingApp ?? cachedCalendarApp ?? .current(defaults: defaults)).show(event)
     }
 
     // MARK: - Scoped keyboard & global hotkey tracking monitors
@@ -772,30 +838,29 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
-    func handleTrackingKeyDown(_ event: NSEvent) -> NSEvent? {
-        if let item = Self.matchingKeyEquivalentItem(in: menu, for: event) {
+    static func handleTrackingKeyDown(
+        _ event: NSEvent,
+        in menu: NSMenu,
+        calendarItem: NSMenuItem,
+        highlightedItem rawHighlightedItem: NSMenuItem? = nil,
+        keyBridge: CalendarKeyBridge?,
+        defaults: UserDefaults,
+        isRightToLeft: Bool,
+        onPendingKeyEquivalent: (NSMenuItem) -> Void
+    ) -> NSEvent? {
+        if let item = matchingKeyEquivalentItem(in: menu, for: event) {
             if !event.isARepeat {
-                pendingKeyEquivalentItem = item
-                menu.cancelTracking()
-                RunLoop.main.perform(inModes: [.default]) { [weak self] in
-                    MainActor.assumeIsolated {
-                        guard let self, let item = self.pendingKeyEquivalentItem else { return }
-                        self.pendingKeyEquivalentItem = nil
-                        let index = self.menu.index(of: item)
-                        guard index >= 0 else { return }
-                        self.menu.performActionForItem(at: index)
-                    }
-                }
+                onPendingKeyEquivalent(item)
             }
             return nil
         }
 
-        let highlightedKind = Self.highlightedItemKind(for: menu.highlightedItem)
+        let highlightedItem = rawHighlightedItem === calendarItem ? nil : rawHighlightedItem
+        let highlightedKind = highlightedItemKind(for: highlightedItem)
         let flags = event.modifierFlags
         let characters = flags.contains(.option)
             ? (event.characters ?? "")
             : (event.charactersIgnoringModifiers ?? "")
-        let isRightToLeft = statusItem.button?.userInterfaceLayoutDirection == .rightToLeft
         let decision = MenuKeyRouting.decide(
             keyCode: event.keyCode,
             characters: characters,
@@ -811,14 +876,38 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         if case .sendToCalendar = decision, keyBridge == nil {
             return event
         }
-        return Self.dispatchTrackingDecision(
+        return dispatchTrackingDecision(
             decision,
             event: event,
-            highlightedItem: menu.highlightedItem,
+            highlightedItem: highlightedItem,
             sendToCalendar: { key in
                 keyBridge?.send(key)
             }
         )
+    }
+
+    func handleTrackingKeyDown(_ event: NSEvent) -> NSEvent? {
+        Self.handleTrackingKeyDown(
+            event,
+            in: menu,
+            calendarItem: calendarItem,
+            highlightedItem: menu.highlightedItem,
+            keyBridge: keyBridge,
+            defaults: defaults,
+            isRightToLeft: statusItem.button?.userInterfaceLayoutDirection == .rightToLeft
+        ) { item in
+            pendingKeyEquivalentItem = item
+            menu.cancelTracking()
+            RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let item = self.pendingKeyEquivalentItem else { return }
+                    self.pendingKeyEquivalentItem = nil
+                    let index = self.menu.index(of: item)
+                    guard index >= 0 else { return }
+                    self.menu.performActionForItem(at: index)
+                }
+            }
+        }
     }
 
     // MARK: - Global hotkey
@@ -831,6 +920,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     private func handleHotKeyPressed() {
+        guard !store.isScreenLocked else { return }
         if opening.isTracking {
             menu.cancelTracking()
             return
@@ -911,7 +1001,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     private func openMenuFromHotKey() {
         isOpeningFromHotKey = false
-        guard !opening.isTracking else { return }
+        guard !store.isScreenLocked, !opening.isTracking else { return }
         if let button = statusItem.button, Self.isStatusButtonVisible(button) {
             button.performClick(nil)
         } else {
@@ -920,10 +1010,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             apply(opening.needsUpdate())
             let mouseScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
             let visible = mouseScreen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-            let fallbackWidth = MonthGrid.width(
-                showWeekNumbers: defaults.bool(forKey: PrefKey.showWeekNumbers)
-            ) + CalendarMenuView.horizontalPadding * 2
-            let width = max(menu.size.width, calendarItem.view?.frame.width ?? fallbackWidth)
+            let width = max(menu.size.width, calendarItem.view?.frame.width ?? defaultMenuWidth)
             let origin = Self.fallbackPopUpOrigin(in: visible, calendarViewWidth: width)
             menu.popUp(
                 positioning: nil,
@@ -934,6 +1021,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     // MARK: - Geometry
+
+    private var defaultMenuWidth: CGFloat {
+        MonthGrid.width(showWeekNumbers: defaults.bool(forKey: PrefKey.showWeekNumbers))
+            + CalendarMenuView.horizontalPadding * 2
+    }
 
     private func applyStatusBarCornerAlignment(to menu: NSMenu) {
         guard !isOpeningFallbackPopUp else {
@@ -951,10 +1043,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             MenuCornerAlignment.apply(to: menu, positioningRect: nil, defaults: defaults)
             return
         }
-        let fallbackWidth = MonthGrid.width(
-            showWeekNumbers: defaults.bool(forKey: PrefKey.showWeekNumbers)
-        ) + CalendarMenuView.horizontalPadding * 2
-        let estimatedWidth = max(menu.size.width, calendarItem.view?.frame.width ?? 0, fallbackWidth)
+        let estimatedWidth = max(menu.size.width, calendarItem.view?.frame.width ?? 0, defaultMenuWidth)
         let positioningRect = MenuPopUpGeometry.statusBarPositioningRect(
             forAnchor: anchor,
             anchorHeight: buttonWindow.frame.height,
@@ -989,19 +1078,6 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             screenFrame: screenFrame,
             isRightToLeft: isRightToLeft
         )
-    }
-
-    nonisolated static func popUpOrigin(
-        forAnchor anchorRect: CGRect,
-        in visibleFrame: CGRect,
-        menuWidth: CGFloat? = nil
-    ) -> CGPoint {
-        let width = menuWidth.flatMap { $0 > 0 ? $0 : nil } ?? MenuPopUpGeometry.fallbackMenuWidth
-        return MenuPopUpGeometry.origin(forAnchor: anchorRect, menuWidth: width, in: visibleFrame)
-    }
-
-    nonisolated static func fallbackAnchorRect(in visibleFrame: CGRect) -> CGRect {
-        CGRect(x: visibleFrame.maxX - 40, y: visibleFrame.maxY, width: 40, height: 24)
     }
 
     nonisolated static func fallbackPopUpOrigin(
@@ -1068,8 +1144,48 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         return image
     }
 
-    static func accessibilityLabel(for date: Date, nextEvent: NextEventSummary? = nil) -> String {
-        let formattedDate = date.formatted(date: .complete, time: .omitted)
+    private struct AccessibilityDateKey: Equatable {
+        let day: Date
+        let localeID: String
+        let calendarID: Calendar.Identifier
+        let timeZoneID: String
+    }
+
+    private static var cachedAccessibilityDate: (key: AccessibilityDateKey, value: String)?
+
+    private static func formattedAccessibilityDate(
+        for date: Date,
+        locale: Locale = .autoupdatingCurrent,
+        calendar: Calendar = .autoupdatingCurrent,
+        timeZone: TimeZone = .autoupdatingCurrent
+    ) -> String {
+        let resolvedLocale = locale == .autoupdatingCurrent ? Locale.current : locale
+        let resolvedCalendar = calendar == .autoupdatingCurrent ? Calendar.current : calendar
+        let resolvedZone = timeZone == .autoupdatingCurrent ? TimeZone.current : timeZone
+        let key = AccessibilityDateKey(
+            day: resolvedCalendar.startOfDay(for: date),
+            localeID: resolvedLocale.identifier,
+            calendarID: resolvedCalendar.identifier,
+            timeZoneID: resolvedZone.identifier
+        )
+        if let cachedAccessibilityDate, cachedAccessibilityDate.key == key {
+            return cachedAccessibilityDate.value
+        }
+        let formatted = date.formatted(
+            Date.FormatStyle(date: .complete, time: .omitted, locale: locale, calendar: calendar, timeZone: timeZone)
+        )
+        cachedAccessibilityDate = (key, formatted)
+        return formatted
+    }
+
+    static func accessibilityLabel(
+        for date: Date,
+        nextEvent: NextEventSummary? = nil,
+        locale: Locale = .autoupdatingCurrent,
+        calendar: Calendar = .autoupdatingCurrent,
+        timeZone: TimeZone = .autoupdatingCurrent
+    ) -> String {
+        let formattedDate = formattedAccessibilityDate(for: date, locale: locale, calendar: calendar, timeZone: timeZone)
         if let summary = nextEvent {
             return String(
                 localized: "Mencal, \(summary.label), \(formattedDate)",
@@ -1092,37 +1208,86 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         timeZone: TimeZone = .autoupdatingCurrent
     ) -> (text: String, accessibilityLabel: String) {
         if format.displayMode == .nextEvent, !isScreenLocked, let nextEvent {
-            return (nextEvent.label, accessibilityLabel(for: now, nextEvent: nextEvent))
+            return (
+                nextEvent.label,
+                accessibilityLabel(for: now, nextEvent: nextEvent, locale: locale, calendar: calendar, timeZone: timeZone)
+            )
         }
         return (
             format.string(for: now, locale: locale, calendar: calendar, timeZone: timeZone),
-            accessibilityLabel(for: now)
+            accessibilityLabel(for: now, locale: locale, calendar: calendar, timeZone: timeZone)
         )
     }
 
-    private func syncMinuteTicks() {
-        let format = MenuBarFormat(defaults: defaults)
+    private func syncMinuteTicks(format: MenuBarFormat? = nil, hasNextEvent: Bool? = nil) {
+        let resolvedFormat = format ?? MenuBarFormat(defaults: defaults)
+        if let hasNextEvent {
+            self.hasNextEvent = hasNextEvent
+        }
         ticker.setMinuteTicksEnabled(
             MenuBarTickPolicy.shouldTickMinutes(
-                displayMode: format.displayMode,
+                displayMode: resolvedFormat.displayMode,
+                hasNextEvent: hasNextEvent ?? self.hasNextEvent,
                 isMenuTracking: opening.isTracking,
-                isScreenLocked: store.isScreenLocked
+                isScreenLocked: store.isScreenLocked,
+                isAsleep: store.isAsleep
             )
         )
+    }
+
+    static func resolveNextEventUpdate(
+        format: MenuBarFormat,
+        now: Date,
+        calendar: Calendar,
+        isScreenLocked: Bool,
+        isMenuTracking: Bool,
+        isAsleep: Bool,
+        access: CalendarStore.Access,
+        cachedEvents: [CalendarEvent]?,
+        locale: Locale = .autoupdatingCurrent,
+        timeZone: TimeZone = .autoupdatingCurrent
+    ) -> (
+        nextEvent: NextEventSummary?,
+        shouldLoadNextEvent: Bool,
+        shouldTickMinutes: Bool,
+        content: (text: String, accessibilityLabel: String)
+    ) {
+        let canReadNextEvent = format.displayMode == .nextEvent && !isScreenLocked && access == .granted
+        let nextEvent = canReadNextEvent
+            ? cachedEvents.flatMap { NextEventSummary.summarize(events: $0, now: now, calendar: calendar) }
+            : nil
+        let shouldLoadNextEvent = canReadNextEvent && cachedEvents == nil
+        let shouldTickMinutes = MenuBarTickPolicy.shouldTickMinutes(
+            displayMode: format.displayMode,
+            hasNextEvent: nextEvent != nil,
+            isMenuTracking: isMenuTracking,
+            isScreenLocked: isScreenLocked,
+            isAsleep: isAsleep
+        )
+        let content = labelContent(
+            format: format,
+            now: now,
+            nextEvent: nextEvent,
+            isScreenLocked: isScreenLocked,
+            locale: locale,
+            calendar: calendar,
+            timeZone: timeZone
+        )
+        return (nextEvent, shouldLoadNextEvent, shouldTickMinutes, content)
     }
 
     private func updateLabel() {
         let format = MenuBarFormat(defaults: defaults)
         let now = ticker.now
-        syncMinuteTicks()
-        store.setLiveUpdatesEnabled(format.displayMode == .nextEvent && store.access == .granted)
-
-        guard let button = statusItem.button else { return }
         let calendar = Calendar.autoupdatingCurrent
 
         if format.displayMode == .iconOnly {
+            hasNextEvent = false
+            syncMinuteTicks(format: format, hasNextEvent: false)
+            store.setLiveUpdatesEnabled(false)
             cancelNextEventLoad()
-            let spoken = Self.accessibilityLabel(for: now)
+            guard let button = statusItem.button else { return }
+            let spoken = Self.accessibilityLabel(for: now, calendar: calendar)
             if button.accessibilityLabel() != spoken { button.setAccessibilityLabel(spoken) }
             let day = calendar.component(.day, from: now)
             if button.title != "" { button.title = "" }
@@ -1134,26 +1299,35 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             return
         }
 
-        var nextEvent: NextEventSummary?
-        if format.displayMode == .nextEvent, !store.isScreenLocked, store.access == .granted {
-            let interval = Self.todayInterval(for: now, calendar: calendar)
-            if let cached = store.cachedEvents(in: interval) {
-                cancelNextEventLoad()
-                nextEventLoad.reset()
-                nextEvent = NextEventSummary.summarize(events: cached, now: now, calendar: calendar)
-            } else {
-                scheduleNextEventLoad(interval: interval)
-            }
+        let interval = Self.todayInterval(for: now, calendar: calendar)
+        let cached = (format.displayMode == .nextEvent && !store.isScreenLocked && store.access == .granted)
+            ? store.cachedEvents(in: interval)
+            : nil
+        let plan = Self.resolveNextEventUpdate(
+            format: format,
+            now: now,
+            calendar: calendar,
+            isScreenLocked: store.isScreenLocked,
+            isMenuTracking: opening.isTracking,
+            isAsleep: store.isAsleep,
+            access: store.access,
+            cachedEvents: cached
+        )
+        if cached != nil {
+            cancelNextEventLoad()
+            nextEventLoad.reset()
+        } else if plan.shouldLoadNextEvent {
+            scheduleNextEventLoad(interval: interval)
         } else {
             cancelNextEventLoad()
         }
 
-        let content = Self.labelContent(
-            format: format,
-            now: now,
-            nextEvent: nextEvent,
-            isScreenLocked: store.isScreenLocked
-        )
+        hasNextEvent = plan.nextEvent != nil
+        syncMinuteTicks(format: format, hasNextEvent: hasNextEvent)
+        store.setLiveUpdatesEnabled(format.displayMode == .nextEvent && store.access == .granted)
+
+        guard let button = statusItem.button else { return }
+        let content = plan.content
         if button.accessibilityLabel() != content.accessibilityLabel {
             button.setAccessibilityLabel(content.accessibilityLabel)
         }

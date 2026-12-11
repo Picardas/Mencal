@@ -132,30 +132,6 @@ nonisolated enum MenuPopUpGeometry {
         return anchorRect.minX - pullDownLeadingOffset + menuWidth <= safeMaxX
     }
 
-    /// Corner-aligned pop-up origin under `anchorRect` inside `visibleFrame`:
-    /// - Left-aligned (`anchorRect.minX`) when `anchorRect.minX + menuWidth` fits within `margin`
-    ///   of `visibleFrame.maxX`.
-    /// - Right-aligned (`anchorRect.maxX - menuWidth`) otherwise, clamped inside `visibleFrame` only
-    ///   when even the flipped edge would exceed the screen margin.
-    static func origin(
-        forAnchor anchorRect: CGRect,
-        menuWidth: CGFloat,
-        in visibleFrame: CGRect,
-        margin: CGFloat = 8
-    ) -> CGPoint {
-        let width = max(menuWidth, 0)
-        let minX = visibleFrame.minX + margin
-        let maxRight = visibleFrame.maxX - margin
-        let x: CGFloat
-        if anchorRect.minX + width <= maxRight {
-            x = max(minX, anchorRect.minX)
-        } else {
-            x = max(minX, min(anchorRect.maxX, maxRight) - width)
-        }
-        let y = min(anchorRect.minY, visibleFrame.maxY)
-        return CGPoint(x: x, y: y)
-    }
-
     /// Top-right pop-up origin inside `visibleFrame`, clamped so a menu of `menuWidth` stays
     /// within `margin` points of the leading edge.
     static func fallbackOrigin(

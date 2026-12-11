@@ -47,6 +47,9 @@ final class MenuAgendaSession {
     /// Lazily materialized rows inserted underneath an inline disclosure (`earlier` or `Upcoming`),
     /// keyed by the disclosure `NSMenuItem`'s object identity so toggling either preserves the other.
     private(set) var expandedDisclosureItems: [ObjectIdentifier: [NSMenuItem]] = [:]
+    /// Disclosures whose cached expanded slice was truncated to fit the screen and must be
+    /// re-measured on the next re-expand in case collapsing another section freed space.
+    private var truncatedDisclosures: Set<ObjectIdentifier> = []
     /// Currently highlighted pill-row view, if any.
     private(set) var highlightedPillView: MenuPillHighlightView?
     /// The day whose *earlier events* section is expanded in this opening, so rebuilding the
@@ -56,6 +59,11 @@ final class MenuAgendaSession {
     /// Remembers whether `day`'s earlier section is expanded for the rest of this opening.
     func setEarlierExpanded(_ isExpanded: Bool, for day: Date) {
         earlierExpandedDay = isExpanded ? day : nil
+    }
+
+    /// Clears any remembered earlier expansion (for example, when re-expanding doesn't fit).
+    func clearEarlierExpanded() {
+        earlierExpandedDay = nil
     }
 
     /// Whether `day`'s earlier section was left expanded in this opening.
@@ -77,6 +85,7 @@ final class MenuAgendaSession {
             clearHighlight()
         }
         expandedDisclosureItems.removeAll()
+        truncatedDisclosures.removeAll()
         Self.swapItems(eventItems, with: items, in: menu, before: anchor, separator: separator)
         eventItems = items
     }
@@ -116,69 +125,22 @@ final class MenuAgendaSession {
     }
 
     /// Registers already-inserted items as the expanded payload for `disclosureItem`.
-    func registerExpanded(_ items: [NSMenuItem], for disclosureItem: NSMenuItem) {
+    func registerExpanded(_ items: [NSMenuItem], for disclosureItem: NSMenuItem, isTruncated: Bool = false) {
         guard !items.isEmpty else { return }
-        expandedDisclosureItems[ObjectIdentifier(disclosureItem)] = items
-    }
-
-    /// Shows, hides, or lazily inserts the items beneath `disclosureItem` inside `menu`. When
-    /// expanding, `fits` (nil: no limit) says whether the menu still fits the screen; the section
-    /// then gets only as many rows as fit in the room left, without moving anything else.
-    func toggleDisclosure(
-        after disclosureItem: NSMenuItem,
-        in menu: NSMenu,
-        isExpanded: Bool,
-        fits: (() -> Bool)? = nil,
-        rows: () -> DayEventMenuItems.DisclosureRows
-    ) {
         let key = ObjectIdentifier(disclosureItem)
-        guard isExpanded else {
-            if let existing = expandedDisclosureItems[key] {
-                remove(existing, from: menu)
-                eventItems.removeAll { item in existing.contains { $0 === item } }
-            }
-            return
+        expandedDisclosureItems[key] = items
+        if isTruncated {
+            truncatedDisclosures.insert(key)
+        } else {
+            truncatedDisclosures.remove(key)
         }
-        if let existing = expandedDisclosureItems[key] {
-            guard menu.index(of: disclosureItem) >= 0 else { return }
-            if existing.contains(where: { $0.menu !== menu }) {
-                reattach(existing, after: disclosureItem, in: menu)
-            }
-            // Another section may have taken the room since these rows were fitted.
-            guard let fits, !fits() else { return }
-            removeExpanded(key, from: menu)
-        }
-        let content = rows()
-        var shown = content.allItems
-        guard !shown.isEmpty, menu.index(of: disclosureItem) >= 0 else { return }
-        insert(shown, after: disclosureItem, in: menu)
-        if let fits, !fits() {
-            var shownLimit = content.count
-            let limit = DayAgendaLogic.largestFittingCount(upTo: content.count - 1) { candidate in
-                remove(shown, from: menu)
-                shown = content.items(candidate)
-                shownLimit = candidate
-                insert(shown, after: disclosureItem, in: menu)
-                return fits()
-            }
-            if shownLimit != limit {
-                remove(shown, from: menu)
-                shown = content.items(limit)
-                insert(shown, after: disclosureItem, in: menu)
-            }
-            if !shown.isEmpty, !fits() {
-                remove(shown, from: menu)
-                shown = []
-            }
-        }
-        guard !shown.isEmpty else { return }
-        expandedDisclosureItems[key] = shown
-        eventItems.append(contentsOf: shown)
     }
 
     /// Off-menu height-budgeted variant of `toggleDisclosure`: computes the fitting row count from
     /// `metrics` against `maxHeight` before touching `menu`, so the live menu receives at most one
     /// insertion, with a post-condition check against real `menu.size.height`.
+    /// Returns `true` when collapsing or when at least one row remains expanded; `false` when 0 rows fit.
+    @discardableResult
     func toggleDisclosure(
         after disclosureItem: NSMenuItem,
         in menu: NSMenu,
@@ -186,59 +148,61 @@ final class MenuAgendaSession {
         maxHeight: CGFloat?,
         metrics: MenuHeightMetrics = .measure(),
         rows: () -> DayEventMenuItems.DisclosureRows
-    ) {
+    ) -> Bool {
         let key = ObjectIdentifier(disclosureItem)
         guard isExpanded else {
             if let existing = expandedDisclosureItems[key] {
                 remove(existing, from: menu)
                 eventItems.removeAll { item in existing.contains { $0 === item } }
             }
-            return
+            return true
         }
         if let existing = expandedDisclosureItems[key] {
-            guard menu.index(of: disclosureItem) >= 0 else { return }
-            let detached = existing.filter { $0.menu !== menu }
-            if let maxHeight {
-                let addedHeight = metrics.height(of: detached)
-                if menu.size.height + addedHeight <= maxHeight {
+            guard menu.index(of: disclosureItem) >= 0 else { return false }
+            if !truncatedDisclosures.contains(key) {
+                let detached = existing.filter { $0.menu !== menu }
+                if let maxHeight {
+                    let addedHeight = metrics.height(of: detached)
+                    if menu.size.height + addedHeight <= maxHeight {
+                        if !detached.isEmpty {
+                            reattach(existing, after: disclosureItem, in: menu)
+                        }
+                        if menu.size.height <= maxHeight { return true }
+                    }
+                } else {
                     if !detached.isEmpty {
                         reattach(existing, after: disclosureItem, in: menu)
                     }
-                    if menu.size.height <= maxHeight { return }
+                    return true
                 }
-                removeExpanded(key, from: menu)
-            } else {
-                if !detached.isEmpty {
-                    reattach(existing, after: disclosureItem, in: menu)
-                }
-                return
             }
+            removeExpanded(key, from: menu)
         }
         let content = rows()
-        guard menu.index(of: disclosureItem) >= 0 else { return }
+        guard menu.index(of: disclosureItem) >= 0 else { return false }
 
         var chosen: [NSMenuItem]
+        var finalLimit: Int
         if let maxHeight {
             let remaining = maxHeight - menu.size.height
-            let all = content.allItems
-            guard !all.isEmpty else { return }
+            guard content.count > 0 else { return false }
             let chosenLimit: Int
-            if metrics.height(of: all) <= remaining {
-                chosen = all
+            if content.height(content.count, metrics) <= remaining {
+                chosen = content.allItems
                 chosenLimit = content.count
             } else {
                 let limit = DayAgendaLogic.largestFittingCount(upTo: max(content.count - 1, 0)) { candidate in
-                    metrics.height(of: content.items(candidate)) <= remaining
+                    content.height(candidate, metrics) <= remaining
                 }
-                let candidate = content.items(limit)
-                if metrics.height(of: candidate) <= remaining {
-                    chosen = candidate
+                if content.height(limit, metrics) <= remaining {
+                    chosen = content.items(limit)
                     chosenLimit = limit
                 } else {
-                    return
+                    return false
                 }
             }
-            guard !chosen.isEmpty else { return }
+            guard !chosen.isEmpty else { return false }
+            finalLimit = chosenLimit
             insert(chosen, after: disclosureItem, in: menu)
             if menu.size.height > maxHeight {
                 remove(chosen, from: menu)
@@ -251,6 +215,7 @@ final class MenuAgendaSession {
                         insert(items, after: disclosureItem, in: menu)
                         if menu.size.height <= maxHeight {
                             chosen = items
+                            finalLimit = candidate
                             break
                         }
                         remove(items, from: menu)
@@ -259,13 +224,55 @@ final class MenuAgendaSession {
             }
         } else {
             chosen = content.allItems
-            guard !chosen.isEmpty else { return }
+            finalLimit = content.count
+            guard !chosen.isEmpty else { return false }
             insert(chosen, after: disclosureItem, in: menu)
         }
 
-        guard !chosen.isEmpty else { return }
+        guard !chosen.isEmpty else { return false }
         expandedDisclosureItems[key] = chosen
+        if finalLimit < content.count {
+            truncatedDisclosures.insert(key)
+        } else {
+            truncatedDisclosures.remove(key)
+        }
         eventItems.append(contentsOf: chosen)
+        return true
+    }
+
+    /// Removes `item` in-place from `menu` and `eventItems`.
+    func removeItemInPlace(_ item: NSMenuItem, from menu: NSMenu) {
+        removeTrackedItem(item, from: menu)
+    }
+
+    /// Inserts `item` in-place into `menu` before `anchor` and appends it to `eventItems`.
+    func insertItemInPlace(_ item: NSMenuItem, in menu: NSMenu, before anchor: NSMenuItem) {
+        let index = menu.index(of: anchor)
+        guard index >= 0 else { return }
+        menu.insertItem(item, at: index)
+        eventItems.append(item)
+    }
+
+    /// Removes all tracked items from `startItem` through the item before `separator` in `menu`.
+    func removeTrackedItems(startingAt startItem: NSMenuItem, before separator: NSMenuItem, in menu: NSMenu) {
+        let startIndex = menu.index(of: startItem)
+        let sepIndex = menu.index(of: separator)
+        guard startIndex >= 0, sepIndex > startIndex else { return }
+        let trackedIDs = Set(eventItems.map(ObjectIdentifier.init))
+        for item in Array(menu.items[startIndex..<sepIndex]).reversed() where trackedIDs.contains(ObjectIdentifier(item)) {
+            removeTrackedItem(item, from: menu)
+        }
+    }
+
+    /// Pops trailing visible tracked items (and any orphaned `UpcomingDayHeaderView`) before `separator`.
+    func popLastVisibleItem(in menu: NSMenu, before separator: NSMenuItem) -> NSMenuItem? {
+        guard let victim = lastVisibleTrackedItem(in: menu, before: separator) else { return nil }
+        removeTrackedItem(victim, from: menu)
+        while let trailing = lastVisibleTrackedItem(in: menu, before: separator),
+              trailing.view is UpcomingDayHeaderView {
+            removeTrackedItem(trailing, from: menu)
+        }
+        return victim
     }
 
     /// Emergency post-condition trim dropping trailing visible agenda items before `separator`
@@ -307,8 +314,10 @@ final class MenuAgendaSession {
             items.removeAll { $0 === victim }
             if items.isEmpty {
                 expandedDisclosureItems.removeValue(forKey: key)
+                truncatedDisclosures.remove(key)
             } else {
                 expandedDisclosureItems[key] = items
+                truncatedDisclosures.insert(key)
             }
         }
     }
@@ -341,6 +350,7 @@ final class MenuAgendaSession {
 
     /// Removes the rows expanded under the disclosure keyed `key` from `menu` and from tracking.
     private func removeExpanded(_ key: ObjectIdentifier, from menu: NSMenu) {
+        truncatedDisclosures.remove(key)
         guard let items = expandedDisclosureItems.removeValue(forKey: key) else { return }
         remove(items, from: menu)
         eventItems.removeAll { item in items.contains { $0 === item } }
@@ -374,6 +384,7 @@ final class MenuAgendaSession {
         earlierExpandedDay = nil
         clearHighlight()
         expandedDisclosureItems.removeAll()
+        truncatedDisclosures.removeAll()
         for item in eventItems where item.menu === menu {
             menu.removeItem(item)
         }

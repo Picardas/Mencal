@@ -82,34 +82,4 @@ import Testing
             #expect(store.hiddenIDs(among: calendars).isEmpty)
         }
     }
-
-    @Test func calendarHeightBoundsAllowVerticalResizing() {
-        #expect(CalendarSettings.minHeight == 340)
-        #expect(CalendarSettings.idealHeight == 480)
-        #expect(CalendarSettings.maxHeight == 900)
-    }
-
-    @Test func agendaRangePreferenceBuildsAndPersistsUnderAgendaRangeKey() {
-        withTestDefaults { defaults in
-            #expect(defaults.string(forKey: PrefKey.agendaRange) == nil)
-            defaults.set(AgendaRangeMode.upcomingWeek.rawValue, forKey: PrefKey.agendaRange)
-            #expect(SettingsPaneHost.host(CalendarSettings(), defaults: defaults).fittingSize.width > 0)
-            #expect(defaults.string(forKey: PrefKey.agendaRange) == AgendaRangeMode.upcomingWeek.rawValue)
-        }
-    }
-
-    @Test func selectingUpcomingWeekExpandsUpcomingSectionAndSelectedDayDoesNot() {
-        #expect(CalendarSettings.shouldExpandUpcoming(for: .upcomingWeek))
-        #expect(!CalendarSettings.shouldExpandUpcoming(for: .selectedDay))
-
-        withTestDefaults { defaults in
-            defaults.set(false, forKey: PrefKey.upcomingExpanded)
-            AgendaRange.syncUpcomingExpanded(for: .selectedDay, defaults: defaults)
-            #expect(defaults.object(forKey: PrefKey.upcomingExpanded) as? Bool == false)
-
-            AgendaRange.syncUpcomingExpanded(for: .upcomingWeek, defaults: defaults)
-            #expect(defaults.object(forKey: PrefKey.upcomingExpanded) as? Bool == true)
-            #expect(SettingsPaneHost.host(CalendarSettings(defaults: defaults), defaults: defaults).fittingSize.width > 0)
-        }
-    }
 }

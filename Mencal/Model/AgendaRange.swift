@@ -128,6 +128,30 @@ enum AgendaRange {
         maxTotalEvents: Int = maxTotalUpcomingEvents,
         locale: Locale? = nil
     ) -> [UpcomingDayGroup] {
+        upcomingGroups(
+            mode: mode,
+            selectedDay: selectedDay,
+            today: today,
+            selectedUpcomingCount: selectedUpcomingCount,
+            eventsForDay: { eventsByDay[$0] },
+            calendar: calendar,
+            maxDays: maxDays,
+            maxTotalEvents: maxTotalEvents,
+            locale: locale
+        )
+    }
+
+    static func upcomingGroups(
+        mode: AgendaRangeMode,
+        selectedDay: Date,
+        today: Date,
+        selectedUpcomingCount: Int,
+        eventsForDay: (Date) -> DayEvents?,
+        calendar: Calendar,
+        maxDays: Int = maxLookaheadDays,
+        maxTotalEvents: Int = maxTotalUpcomingEvents,
+        locale: Locale? = nil
+    ) -> [UpcomingDayGroup] {
         guard shouldLookAhead(
             mode: mode,
             selectedDay: selectedDay,
@@ -140,10 +164,10 @@ enum AgendaRange {
         var remaining = max(maxTotalEvents - max(selectedUpcomingCount, 0), 0)
         guard remaining > 0 else { return [] }
 
-        var seen = Set((eventsByDay[selectedDay]?.events ?? []).map(OccurrenceKey.init))
+        var seen = Set((eventsForDay(selectedDay)?.events ?? []).map(OccurrenceKey.init))
         var groups: [UpcomingDayGroup] = []
         for day in windowDays(after: selectedDay, count: maxDays, calendar: calendar) {
-            guard let dayEvents = eventsByDay[day] else { continue }
+            guard let dayEvents = eventsForDay(day) else { continue }
             let taken = Array(dayEvents.events.filter { !seen.contains(OccurrenceKey($0)) }.prefix(remaining))
             // Empty when every event here was already listed.
             guard !taken.isEmpty else { continue }
@@ -159,5 +183,66 @@ enum AgendaRange {
             if remaining == 0 { break }
         }
         return groups
+    }
+}
+
+/// Pure state machine tracking lookahead event fetches across key changes, cache hits,
+/// cancellations, and late async completions.
+nonisolated struct LookaheadFetchState<Key: Equatable & Sendable> {
+    enum Action: Equatable, Sendable {
+        case none
+        case cancelOnly
+        case startFetch(Key)
+    }
+
+    private(set) var committedKey: Key?
+    private(set) var pendingKey: Key?
+    private(set) var events: [Date: DayEvents] = [:]
+
+    /// Reconciles the fetch state against `desired` and an optional synchronous `cached` lookup.
+    /// Clears stale `events` immediately on key change or `nil` desired, and avoids cancelling
+    /// when an in-flight fetch for `desired` is already pending.
+    mutating func reconcile(desired: Key?, cached: [Date: DayEvents]? = nil) -> Action {
+        guard let desired else {
+            let hadPending = pendingKey != nil
+            committedKey = nil
+            pendingKey = nil
+            events = [:]
+            return hadPending ? .cancelOnly : .none
+        }
+
+        if committedKey == desired || pendingKey == desired {
+            return .none
+        }
+
+        let hadPending = pendingKey != nil
+        committedKey = nil
+        pendingKey = nil
+        events = [:]
+
+        if let cached {
+            committedKey = desired
+            events = cached
+            return hadPending ? .cancelOnly : .none
+        }
+
+        pendingKey = desired
+        return .startFetch(desired)
+    }
+
+    /// Commits async `events` only if `key` matches the currently pending fetch.
+    mutating func finish(key: Key, events: [Date: DayEvents]) -> Bool {
+        guard pendingKey == key else { return false }
+        pendingKey = nil
+        committedKey = key
+        self.events = events
+        return true
+    }
+
+    /// Clears all committed, pending, and cached lookahead state.
+    mutating func reset() {
+        committedKey = nil
+        pendingKey = nil
+        events = [:]
     }
 }

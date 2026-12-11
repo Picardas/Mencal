@@ -28,50 +28,6 @@ import Testing
         #expect(origin == CGPoint(x: 1428, y: 900))
     }
 
-    @Test func anchorOriginLeftAlignsWhenMenuFitsRightward() {
-        let visible = CGRect(x: 0, y: 0, width: 1440, height: 875)
-        let anchor = CGRect(x: 900, y: 875, width: 80, height: 24)
-        for width in [CGFloat(294), CGFloat(316)] {
-            let origin = MenuPopUpGeometry.origin(forAnchor: anchor, menuWidth: width, in: visible)
-            #expect(origin == CGPoint(x: anchor.minX, y: anchor.minY))
-        }
-    }
-
-    @Test func anchorOriginRightAlignsToButtonEdgeWhenOverflowingRightward() {
-        let visible = CGRect(x: 0, y: 0, width: 1440, height: 875)
-        let anchor = CGRect(x: 1260, y: 875, width: 80, height: 24) // maxX = 1340, screen maxX - 8 = 1432
-        for width in [CGFloat(294), CGFloat(316)] {
-            let origin = MenuPopUpGeometry.origin(forAnchor: anchor, menuWidth: width, in: visible)
-            #expect(origin == CGPoint(x: anchor.maxX - width, y: anchor.minY))
-            #expect(origin.x + width == anchor.maxX)
-        }
-    }
-
-    @Test func anchorOriginFlipsAtExactMarginBoundary() {
-        let visible = CGRect(x: 0, y: 0, width: 1440, height: 875)
-        let width: CGFloat = 294
-        // Just fits at margin 8: 1138 + 294 == 1432 -> left aligned.
-        let fittingAnchor = CGRect(x: 1138, y: 875, width: 70, height: 24)
-        #expect(MenuPopUpGeometry.origin(forAnchor: fittingAnchor, menuWidth: width, in: visible).x == 1138)
-
-        // Overflows by 1 pt: 1139 + 294 == 1433 > 1432 -> right aligned to anchor.maxX (1209).
-        let overflowingAnchor = CGRect(x: 1139, y: 875, width: 70, height: 24)
-        let flipped = MenuPopUpGeometry.origin(forAnchor: overflowingAnchor, menuWidth: width, in: visible)
-        #expect(flipped.x + width == overflowingAnchor.maxX)
-    }
-
-    @Test func anchorOriginClampsRightEdgeAndNarrowDisplays() {
-        let visible = CGRect(x: 40, y: 0, width: 1400, height: 875) // maxX = 1440
-        // Status button too close to screen edge so even anchor.maxX exceeds visible.maxX - 8.
-        let farRightAnchor = CGRect(x: 1380, y: 880, width: 56, height: 24)
-        let clampedRight = MenuPopUpGeometry.origin(forAnchor: farRightAnchor, menuWidth: 294, in: visible)
-        #expect(clampedRight == CGPoint(x: visible.maxX - 8 - 294, y: visible.maxY))
-
-        let tinyVisible = CGRect(x: 40, y: 0, width: 200, height: 600)
-        let tinyOrigin = MenuPopUpGeometry.origin(forAnchor: farRightAnchor, menuWidth: 294, in: tinyVisible)
-        #expect(tinyOrigin == CGPoint(x: tinyVisible.minX + 8, y: tinyVisible.maxY))
-    }
-
     @Test func confinementRectReturnsZeroWhenMenuFitsRightward() {
         let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let anchor = CGRect(x: 900, y: 875, width: 80, height: 24)

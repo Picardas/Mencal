@@ -22,15 +22,17 @@ struct CalendarAppChoices {
         self.icons = icons
     }
 
-    /// Looks the apps and the default up once each, and loads each distinct app's icon once. The
-    /// lookups are parameters so tests can count them.
+    /// Discovers calendar apps and the system default via LaunchServices off the main actor.
+    nonisolated static func discoverApps() -> (apps: [CalendarApp], defaultApp: CalendarApp) {
+        (CalendarApp.compatible, CalendarApp.systemDefault)
+    }
+
+    /// Loads each distinct discovered app's 16 pt icon on `@MainActor`.
     static func lookUp(
-        compatible: () -> [CalendarApp] = { CalendarApp.compatible },
-        systemDefault: () -> CalendarApp = { CalendarApp.systemDefault },
+        apps: [CalendarApp],
+        defaultApp: CalendarApp,
         icon: (URL) -> NSImage = { NSWorkspace.shared.icon(forFile: $0.path) }
     ) -> CalendarAppChoices {
-        let apps = compatible()
-        let defaultApp = systemDefault()
         var icons: [String: NSImage] = [:]
         for app in [defaultApp] + apps where icons[app.url.path] == nil {
             let image = icon(app.url)
@@ -38,6 +40,16 @@ struct CalendarAppChoices {
             icons[app.url.path] = image
         }
         return CalendarAppChoices(apps: apps, defaultApp: defaultApp, icons: icons)
+    }
+
+    /// Looks the apps and the default up once each, and loads each distinct app's icon once. The
+    /// lookups are parameters so tests can count them.
+    static func lookUp(
+        compatible: () -> [CalendarApp] = { CalendarApp.compatible },
+        systemDefault: () -> CalendarApp = { CalendarApp.systemDefault },
+        icon: (URL) -> NSImage = { NSWorkspace.shared.icon(forFile: $0.path) }
+    ) -> CalendarAppChoices {
+        lookUp(apps: compatible(), defaultApp: systemDefault(), icon: icon)
     }
 
     /// The app's icon, as looked up; `nil` for an app that wasn't.

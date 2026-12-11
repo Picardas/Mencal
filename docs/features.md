@@ -2,36 +2,34 @@
 
 ## Menu Bar Modes & Format
 
-- **`Date` (default):** Shows weekday, day, and short month. Each part (weekday, day, month, year) can be configured, or you can enter a custom Unicode date pattern (up to 64 characters). Order and punctuation follow **System Settings › General › Language & Region**, while names follow your language.
+- **`Date` (default):** Shows weekday, day, and short month. Configure individual parts or enter a custom Unicode date pattern (up to 64 characters); order and punctuation follow **System Settings › General › Language & Region**.
 - **`Icon only`:** Compact calendar icon displaying today's day number.
-- **`Next event`:** Shows today's upcoming or in-progress timed event with a countdown (skipping all-day events and timed events lasting a day or more, and falling back to the date when none remain) and ticks once a minute. `Date` and `Icon only` modes use zero polling timers while the menu is closed.
-- **Locale & UI language:** Mencal's own UI strings are US English (`en`), while dates, numerals, and calendar systems follow your macOS Language & Region (`CFBundleAllowMixedLocalizations`), matching Calendar.app.
+- **`Next event`:** Shows today's upcoming or in-progress timed event with a countdown (skipping all-day events and events lasting 24 hours or more, and falling back to the date when none remain). Minute updates run only while an active countdown is visible or the menu is open, pausing on sleep and screen lock; `Date` and `Icon only` use zero timers while closed.
+- **Locale & UI language:** App copy is US English (`en`), while dates, numerals, and calendar systems follow macOS Language & Region (`CFBundleAllowMixedLocalizations`).
 
 ## Month Grid
 
 - **Region-aware layout:** First weekday (overridable in Settings), numerals, and week numbers follow your region.
-- **Markers & indicators:** Today and the selected day are highlighted like Calendar.app; up to 3 colored dots beneath a day show which calendars have events.
-- **Zoom pickers:** Click the month title to pick a month, click again for a year, and once more for a decade.
-- **Gestures & actions:** Two-finger horizontal swipe (honoring *Swipe between pages*) or mouse wheel steps by month, year, or decade. Double-click a day to jump to that date in Apple's Calendar (or open your chosen calendar app).
+- **Markers & dots:** Today and the selected day match Calendar.app; up to 3 colored dots beneath a day indicate calendars with events.
+- **Zoom & navigation:** Click the month title to zoom out to months, years, and decades. Swipe horizontally or scroll to step; double-click a day to open it in your calendar app.
 
 ## Day Agenda
 
-- **Event rows:** Selected-day events render as native-height `NSMenuItem` rows with single-line tail-truncated title, time, optional location, a calendar-color bar, and a neutral gray hover/press highlight so the color bar stays vivid. Declined invitations and canceled events are hidden.
-- **Badges & Join links:** Pill badges mark **Now** (in-progress), **Tentative**, and **Pending** events. Allowlisted meeting URLs (`https`, `zoommtg`, `facetime`, `facetime-audio`) get a one-click **Join** button.
-- **Accessibility:** With *Differentiate without color* enabled, the time line also names the calendar.
-- **Caps, folding & overflow:** Today's finished events sit in a collapsible inline *earlier events* section, which stays expanded while the menu is open, even as more events finish. Up to 8 upcoming events appear inline (fewer on shorter screens so footer items stay visible), with overflow events placed in a lazy *more events* submenu (`LazySubmenu`). Expanding *earlier events* or **Upcoming** shows only as many rows as fit; the earliest finished events that don't fit move to a lazy *more earlier events* submenu above the most recent ones. Days exceeding 100 all-day or 100 timed events link to the remainder in your calendar app.
-- **Upcoming week (automatic):** Enabling *Agenda › Upcoming week (automatic)* in **Settings › Calendar** adds a collapsible inline **Upcoming** section pulling up to 7 days ahead (up to 8 combined upcoming events) when viewing today with at most 2 upcoming events remaining. Each event is listed once, on the first day it appears (multi-day events already shown today aren't repeated), and the count is of distinct events.
+- **Event rows:** Selected-day events render as native `NSMenuItem` rows with tail-truncated title, time, optional location, a calendar-color bar, and a neutral highlight that keeps the bar vivid. Declined invitations and canceled events are hidden.
+- **Badges & Join links:** Pill badges mark **Now**, **Tentative**, and **Pending** events. Allowlisted meeting links (`https`, `zoommtg`, `facetime`, `facetime-audio`) surface a one-click **Join** button.
+- **Accessibility:** With *Differentiate without color* enabled, today's rows append the calendar name to the time line, while **Upcoming** rows expand slightly (`38 pt` vs `28 pt`) to add a dedicated second line naming the calendar.
+- **Folding & caps:** Finished events collapse into an inline *earlier events* section (staying expanded while open). Up to 8 upcoming events appear inline on today's agenda (fewer on short screens so footer items stay visible), with remaining events in a lazy *more events* submenu; days over 100 all-day or 100 timed events link to your calendar app.
+- **Upcoming week (automatic):** In **Settings › Calendar**, *Agenda › Upcoming week (automatic)* adds a collapsible **Upcoming** section pulling up to 7 days ahead (up to 8 combined events) when viewing today with at most 2 events left. Multi-day events are listed once, on their first visible day.
 
 ## Keyboard Navigation & Global Shortcut
 
-- **Opt-in calendar keyboard navigation:** Disabled by default; enable *Navigate calendar with keyboard* in **Settings › General**. Arrow keys move day by day (crossing months) or step years/decades when zoomed out (`←`/`→`), `T` jumps to Today, `[` and `]` step months/years/decades, and `Return` opens the selected day in your calendar app. `Esc` always closes the menu natively, and `Ctrl+F8` traverses menu bar items via `NSMenu`.
-- **Global shortcut:** Disabled by default; configure in **Settings › General** to toggle Mencal from anywhere using public Carbon `RegisterEventHotKey` APIs—no Accessibility permission required.
+- **Calendar keyboard navigation (off by default):** Enable *Navigate calendar with keyboard* in **Settings › General** to move with arrow keys, jump to Today (`T`), step months/years/decades (`[`/`]`), and open the selected day (`Return`). `Esc` closes the menu; `Ctrl+F8` enters the menu bar via `NSMenu`.
+- **Global shortcut (off by default):** Uses Carbon `RegisterEventHotKey` without requiring Accessibility permission and is blocked while the screen is locked.
 
 ## Calendar App & Settings
 
-- **Read-only calendar integration:** Mencal never creates, modifies, or deletes events. Clicking an event or double-clicking a day jumps directly to it in Apple's Calendar; if multiple calendar apps are installed, **Settings › General › Calendar app** lets you follow *Default* (Calendar › Settings › General › Default calendar app) or pin another app (opened directly, as macOS provides no standard deep-link API for third-party apps).
-- **Settings panes:** Configure menu bar mode/format, week start, week numbers, dimmed weekends, all-day events, *Agenda* range, visible calendars, open at login (when installed in `/Applications` or `~/Applications`), global shortcut, keyboard navigation, and calendar app.
-- **Background app behavior:** Mencal has no Dock icon (`LSUIElement`). Choose *Settings…* in the menu or reopen Mencal from Finder or Spotlight to bring Settings forward (including on full-screen Spaces or when the menu bar item is hidden).
+- **Read-only integration:** Mencal never creates, modifies, or deletes events. Selecting an event or day deep-links into Apple's Calendar, or opens another chosen calendar app directly.
+- **Settings & background behavior:** Runs without a Dock icon (`LSUIElement`); open Settings from the menu or by reopening Mencal in Finder/Spotlight. In-memory caches and cached view snapshots clear automatically on screen lock.
 
 <p align="center">
   <img src="images/settings-general.png" width="270" alt="General settings">

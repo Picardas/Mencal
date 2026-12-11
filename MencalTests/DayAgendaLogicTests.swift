@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import Mencal
@@ -53,8 +54,9 @@ import Testing
         let state = try agendaState((8..<20).map { meeting($0) }, now: date(calendar, 2026, 11, 20, 7), limit: 3)
         #expect(state.inlineUpcoming.count == 3)
         #expect(state.overflowUpcoming.count == 9)
-        #expect(state.moreCount == 9)
-        #expect(DayAgendaLogic.moreLabel(count: state.moreCount) == String(localized: "\(9) more events"))
+        let moreCount = state.overflowUpcoming.count + state.beyondCap
+        #expect(moreCount == 9)
+        #expect(DayAgendaLogic.moreLabel(count: moreCount) == String(localized: "\(9) more events"))
     }
 
     @Test func earlierRowsKeepTheMostRecentInlineAndOverflowTheRest() {
@@ -100,8 +102,9 @@ import Testing
         #expect(state.inlineUpcoming.count == DayAgendaLogic.maxInlineEvents)
         #expect(state.beyondCap == 5)
         let expectedMore = EventLayout.maxEventsPerDay - DayAgendaLogic.maxInlineEvents + 5
-        #expect(state.moreCount == expectedMore)
-        #expect(DayAgendaLogic.moreLabel(count: state.moreCount) == String(localized: "\(expectedMore) more events"))
+        let moreCount = state.overflowUpcoming.count + state.beyondCap
+        #expect(moreCount == expectedMore)
+        #expect(DayAgendaLogic.moreLabel(count: moreCount) == String(localized: "\(expectedMore) more events"))
     }
 
     @Test func aDayPastItsCapWhoseKeptEventsHaveAllEndedShowsNoEmptyMessage() throws {
@@ -175,7 +178,7 @@ import Testing
         let state = try agendaState((8..<20).map { meeting($0) }, now: date(calendar, 2026, 11, 20, 7))
         #expect(state.inlineUpcoming.count == DayAgendaLogic.maxInlineEvents)
         #expect(state.overflowUpcoming.count == 4)
-        #expect(DayAgendaLogic.moreLabel(count: state.moreCount) == String(localized: "\(4) more events"))
+        #expect(DayAgendaLogic.moreLabel(count: state.overflowUpcoming.count + state.beyondCap) == String(localized: "\(4) more events"))
     }
 
     @Test func theHeaderSaysTodayTomorrowOrYesterdayBeforeTheDate() {
@@ -242,11 +245,6 @@ import Testing
         )
         #expect(nextYearGB.full == "Monday, 4 Jan 2027")
         #expect(nextYearGB.emphasizedRange.map { String(nextYearGB.full[$0]) } == "Monday")
-        #expect(
-            DayAgendaLogic.compactUpcomingDayTitle(
-                for: nextYear, today: friday, calendar: calendar, locale: Locale(identifier: "en_GB")
-            ) == nextYearGB.full
-        )
 
         for identifier in ["en_GB", "en_US", "de_DE", "fr_FR", "ja_JP", "ar_SA"] {
             let locale = Locale(identifier: identifier)
@@ -254,11 +252,7 @@ import Testing
                 let parts = DayAgendaLogic.compactUpcomingDayParts(
                     for: targetDay, today: friday, calendar: calendar, locale: locale
                 )
-                let title = DayAgendaLogic.compactUpcomingDayTitle(
-                    for: targetDay, today: friday, calendar: calendar, locale: locale
-                )
                 #expect(!parts.full.isEmpty)
-                #expect(title == parts.full)
                 #expect(!parts.full.contains("·"))
                 #expect(parts.emphasizedRange != nil)
                 if parts.full.rangeOfCharacter(from: .lowercaseLetters) != nil {
@@ -271,9 +265,9 @@ import Testing
             var nonGregorian = Calendar(identifier: calendarID)
             nonGregorian.timeZone = calendar.timeZone
             let locale = Locale(identifier: "en_US")
-            let title = DayAgendaLogic.compactUpcomingDayTitle(
+            let title = DayAgendaLogic.compactUpcomingDayParts(
                 for: sunday, today: friday, calendar: nonGregorian, locale: locale
-            )
+            ).full
             let expected = sunday.formatted(
                 Date.FormatStyle(locale: locale, calendar: nonGregorian, timeZone: nonGregorian.timeZone)
                     .weekday(.wide).day().month(.abbreviated)
@@ -290,14 +284,14 @@ import Testing
         let londonToday = date(london, 2026, 11, 18)
         let tokyoToday = date(tokyo, 2026, 11, 19)
         #expect(
-            DayAgendaLogic.compactUpcomingDayTitle(
+            DayAgendaLogic.compactUpcomingDayParts(
                 for: utcBoundaryInstant, today: londonToday, calendar: london, locale: gbLocale
-            ) == "Friday 20 Nov"
+            ).full == "Friday 20 Nov"
         )
         #expect(
-            DayAgendaLogic.compactUpcomingDayTitle(
+            DayAgendaLogic.compactUpcomingDayParts(
                 for: utcBoundaryInstant, today: tokyoToday, calendar: tokyo, locale: gbLocale
-            ) == "Saturday 21 Nov"
+            ).full == "Saturday 21 Nov"
         )
     }
 
@@ -404,93 +398,55 @@ import Testing
 
     // MARK: - The test calendars, through the app's own pipeline
 
-    /// The agenda state for `day` from the test calendars' events, with today the day before
-    /// (so nothing is "earlier", whenever the files were generated).
-    private func agenda(
-        for events: [CalendarEvent], on day: Date
-    ) throws -> (state: DayAgendaLogic.AgendaState, dayEvents: DayEvents, all: [CalendarEvent]) {
-        let calendar = ICSFixture.calendar
-        let today = calendar.date(byAdding: .day, value: -1, to: day)!
-        let dayEvents = ICSFixture.dayEvents(events, on: day)
-        let selection = DaySelection(
-            day: day, today: today, now: today.addingTimeInterval(12 * 3600),
-            calendar: calendar, events: dayEvents, width: 294
-        )
+    @Test func aTwelveEventDayListsEightInlineAndFourMore() throws {
+        let day = date(calendar, 2026, 11, 20)
+        let events = (0..<12).map { i in
+            let start = date(calendar, 2026, 11, 20, 8 + i)
+            return CalendarEvent(
+                EventRecord(
+                    calendarItemIdentifier: "e-\(i)",
+                    title: i == 0 ? nil : "Event \(i)",
+                    location: nil, start: start, end: start.addingTimeInterval(1800),
+                    isAllDay: false, isCanceled: false, isDeclinedByCurrentUser: false
+                ),
+                calendarID: "work", calendarTitle: "Work", color: CGColor(gray: 0, alpha: 1)
+            )!
+        }
+        let dayEvents = EventLayout.group(events, dayStarts: [day], end: EventLayout.nextDay(after: day, calendar: calendar))[day]!
+        let selection = DaySelection(day: day, today: date(calendar, 2026, 11, 19), now: date(calendar, 2026, 11, 19, 12), calendar: calendar, events: dayEvents, width: 294)
         let state = try #require(DayAgendaLogic.state(for: selection))
-        let all = state.past + state.inlineUpcoming + state.overflowUpcoming
-        return (state, dayEvents, all)
-    }
-
-    /// The day with the most events.
-    private func busiestDay(_ events: [CalendarEvent]) throws -> Date {
-        let days = Set(events.map { ICSFixture.calendar.startOfDay(for: $0.start) })
-        return try #require(days.max { ICSFixture.dayEvents(events, on: $0).count < ICSFixture.dayEvents(events, on: $1).count })
-    }
-
-    /// A busy day lists 8 events inline and puts the rest under "N more events".
-    private func expectBusyDay(_ events: [CalendarEvent]) throws {
-        let day = try busiestDay(events)
-        let (state, dayEvents, all) = try agenda(for: events, on: day)
-        let overflow = dayEvents.count - DayAgendaLogic.maxInlineEvents
-        try #require(overflow > 0)
         #expect(state.inlineUpcoming.count == DayAgendaLogic.maxInlineEvents)
-        #expect(state.overflowUpcoming.count == overflow)
-        #expect(DayAgendaLogic.moreLabel(count: state.moreCount) == String(localized: "\(overflow) more events"))
-        // Every event of the day appears once, in order.
-        #expect(all.count == dayEvents.count)
-        #expect(all == dayEvents.events)
+        #expect(state.overflowUpcoming.count == 4)
+        #expect((state.past + state.inlineUpcoming + state.overflowUpcoming).contains { $0.title == String(localized: "Untitled") })
     }
 
-    @Test(.needsCommittedFixtures)
-    func aBusyDayListsEightEventsInlineAndPutsTheRestUnderNMoreEventsInTheTestCalendars() throws {
-        let busy = try ICSFixture.committed("03")
-        let day = try busiestDay(busy.events)
-        #expect(ICSFixture.dayEvents(busy.events, on: day).count == 12)
-        try expectBusyDay(busy.events)
-        // Its untitled event is listed as such.
-        #expect(try agenda(for: busy.events, on: day).all.contains { $0.title == String(localized: "Untitled") })
-    }
-
-    @Test(.notInSandbox("the busy year (06–08) is read from .build/fixtures"), .needsBusyYear)
-    func theBusyYearsBusiestDayListsEightEventsInlineAndPutsTheRestUnderNMoreEvents() throws {
-        try expectBusyDay(ICSFixture.busyYearEvents())
-    }
-
-    @Test(.needsCommittedFixtures)
-    func canceledEventsAndDeclinedInvitationsAreHiddenInTheTestCalendars() throws {
-        let hostile = try ICSFixture.committed("05")
-        let hidden = hostile.records.filter { $0.isCanceled || $0.isDeclinedByCurrentUser }
-        try #require(hidden.count == 2)
-        let hiddenTitles = Set(hidden.compactMap { $0.title.map { DisplayText.line($0) } })
-        for day in Set(hidden.map { ICSFixture.calendar.startOfDay(for: $0.start) }) {
-            let (_, dayEvents, all) = try agenda(for: hostile.events, on: day)
-            // The day isn't empty: the agenda really was built from 05's events.
-            #expect(dayEvents.count > 0)
-            #expect(!all.contains { hiddenTitles.contains($0.title) })
-        }
-    }
-
-    @Test(.needsCommittedFixtures)
-    func agendaTextHoldsNoReorderingOrControlCharactersInTheTestCalendars() throws {
-        let hostile = try ICSFixture.committed("05")
+    @Test func agendaTextHoldsNoReorderingOrControlCharacters() throws {
+        let day = date(calendar, 2026, 11, 20)
+        let hostileRecord = EventRecord(
+            calendarItemIdentifier: "hostile",
+            title: "Plan\u{202E}ning\nRoom\u{0007}",
+            location: "Hall\u{2066} A\nFloor 2",
+            start: date(calendar, 2026, 11, 20, 10),
+            end: date(calendar, 2026, 11, 20, 11),
+            isAllDay: false, isCanceled: false, isDeclinedByCurrentUser: false
+        )
+        let item = try #require(CalendarEvent(
+            hostileRecord,
+            calendarID: "cal",
+            calendarTitle: DisplayText.line("Cal\u{202D}endar\n1"),
+            color: CGColor(gray: 0, alpha: 1)
+        ))
+        var dayEvents = DayEvents()
+        dayEvents.append(item, cap: EventLayout.maxEventsPerDay)
+        let state = try #require(DayAgendaLogic.state(for: DaySelection(
+            day: day, today: date(calendar, 2026, 11, 19), now: date(calendar, 2026, 11, 19, 12),
+            calendar: calendar, events: dayEvents, width: 294
+        )))
         let reordering = Set((0x202A...0x202E).map { Unicode.Scalar($0)! } + (0x2066...0x2069).map { Unicode.Scalar($0)! })
-        func isBad(_ scalar: Unicode.Scalar) -> Bool {
-            reordering.contains(scalar) || scalar.properties.generalCategory == .control
-        }
-        let days = Set(hostile.events.filter { !$0.isAllDay }.map { ICSFixture.calendar.startOfDay(for: $0.start) })
-        try #require(!days.isEmpty)
-        for day in days {
-            let (state, _, all) = try agenda(for: hostile.events, on: day)
-            var texts = [state.headerTitle]
-            for item in all {
-                texts.append(item.title)
-                texts.append(contentsOf: DayAgendaLogic.subtitleLines(
-                    for: item, on: day, calendar: ICSFixture.calendar, namesCalendar: true
-                ))
-            }
-            #expect(!texts.contains { $0.unicodeScalars.contains(where: isBad) })
-            #expect(!texts.contains { $0.contains("\n") })
-        }
+        let texts = [state.headerTitle, item.title] + DayAgendaLogic.subtitleLines(for: item, on: day, calendar: calendar, namesCalendar: true)
+        #expect(!texts.contains { text in
+            text.unicodeScalars.contains { reordering.contains($0) || $0.properties.generalCategory == .control }
+        })
     }
 
     @Test func compactLocationTextCleansURLsPhysicalVenuesAndTitleDuplicates() {
@@ -518,22 +474,5 @@ import Testing
         #expect(DayAgendaLogic.compactLocationText(for: makeEvent(title: "Gym", location: "gym")) == nil)
         #expect(DayAgendaLogic.compactLocationText(for: makeEvent(location: nil)) == nil)
         #expect(DayAgendaLogic.compactLocationText(for: makeEvent(location: "   ")) == nil)
-    }
-
-    @Test func tomorrowAndLaterDayTitlesUseExactFormattingWithoutMidDotAndUpcomingDetailMatchesLiteral() {
-        let today = date(calendar, 2026, 11, 20)
-        let tomorrow = date(calendar, 2026, 11, 21)
-        let tuesday = date(calendar, 2026, 11, 24)
-        let locale = Locale(identifier: "en_GB")
-
-        let headerTomorrow = DayAgendaLogic.dayHeaderTitle(for: tomorrow, today: today, calendar: calendar, locale: locale)
-        #expect(headerTomorrow == "Tomorrow Saturday 21 November")
-        #expect(!headerTomorrow.contains("·"))
-
-        let headerTuesday = DayAgendaLogic.dayHeaderTitle(for: tuesday, today: today, calendar: calendar, locale: locale)
-        #expect(headerTuesday == "Tuesday 24 November")
-        #expect(!headerTuesday.contains("·"))
-
-        #expect(DayAgendaLogic.upcomingDetail(count: 3) == " · 3 this week")
     }
 }

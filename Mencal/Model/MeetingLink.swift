@@ -40,11 +40,13 @@ nonisolated enum MeetingLink {
 
     /// Scans up to `maxScanScalars` Unicode scalars of `text` and returns the first valid allowlisted URL.
     static func extract(from text: String) -> URL? {
-        let bounded = String(text.unicodeScalars.prefix(maxScanScalars))
+        let boundedEnd = text.unicodeScalars.prefix(maxScanScalars).endIndex
+        let bounded = text[..<boundedEnd]
+        guard bounded.range(of: "://", options: .caseInsensitive) != nil else { return nil }
         for rawToken in tokens(in: bounded) {
             let candidate = trimSurroundingDelimiters(rawToken)
             guard startsWithAllowedSchemePrefix(candidate),
-                  let url = URL(string: candidate),
+                  let url = URL(string: String(candidate)),
                   let valid = validated(url)
             else { continue }
             return valid
@@ -117,7 +119,7 @@ nonisolated enum MeetingLink {
         guard !hasUserInfo(components: components, raw: raw),
               components.port == nil || components.port == 443,
               let host = normalizedHost(from: components),
-              isAllowedHTTPSHost(host, path: components.path)
+              isAllowedHTTPSHost(host, path: components.path, percentEncodedPath: components.percentEncodedPath)
         else { return nil }
         return url
     }
@@ -130,7 +132,7 @@ nonisolated enum MeetingLink {
         else { return nil }
         let pathBody = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let hasQuery = !(components.query ?? "").isEmpty
-        guard !pathBody.isEmpty || hasQuery else { return nil }
+        guard (pathBody.isEmpty && hasQuery) || pathBody == "join" else { return nil }
         return url
     }
 
@@ -231,7 +233,7 @@ nonisolated enum MeetingLink {
         }
     }
 
-    private static func isAllowedHTTPSHost(_ host: String, path: String) -> Bool {
+    private static func isAllowedHTTPSHost(_ host: String, path: String, percentEncodedPath: String) -> Bool {
         let pathBody = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !pathBody.isEmpty else { return false }
 
@@ -250,9 +252,17 @@ nonisolated enum MeetingLink {
             return true
         }
         if host == "facetime.apple.com" {
-            return path == "/join" || path.hasPrefix("/join/")
+            guard percentEncodedPath == "/join" || percentEncodedPath.hasPrefix("/join/") else { return false }
+            return !hasDotSegments(percentEncodedPath)
         }
         return false
+    }
+
+    private static func hasDotSegments(_ percentEncodedPath: String) -> Bool {
+        percentEncodedPath.split(separator: "/").contains { segment in
+            let decoded = segment.removingPercentEncoding ?? String(segment)
+            return decoded == "." || decoded == ".."
+        }
     }
 
     private static func isZoomHost(_ host: String) -> Bool {
@@ -285,18 +295,27 @@ nonisolated enum MeetingLink {
         }
     }
 
-    private static func tokens(in text: String) -> [Substring] {
+    private static func tokens(in text: Substring) -> [Substring] {
         text.split { char in
             char.isWhitespace || char == "\"" || char == "'" || char == "<" || char == ">"
         }
     }
 
-    private static func startsWithAllowedSchemePrefix(_ candidate: String) -> Bool {
-        let lower = candidate.lowercased()
-        return allowedSchemePrefixes.contains { lower.hasPrefix($0) }
+    private static func startsWithAllowedSchemePrefix(_ candidate: Substring) -> Bool {
+        allowedSchemePrefixes.contains { hasASCIIPrefix(candidate, lowercasePrefix: $0) }
     }
 
-    private static func trimSurroundingDelimiters(_ token: Substring) -> String {
+    static func hasASCIIPrefix(_ candidate: Substring, lowercasePrefix prefix: String) -> Bool {
+        var bytes = candidate.utf8.makeIterator()
+        for expected in prefix.utf8 {
+            guard let byte = bytes.next() else { return false }
+            let lower = (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z")) ? (byte | 0x20) : byte
+            if lower != expected { return false }
+        }
+        return true
+    }
+
+    private static func trimSurroundingDelimiters(_ token: Substring) -> Substring {
         var result = token
         while let first = result.first, first == "(" || first == "[" {
             result = result.dropFirst()
@@ -310,9 +329,9 @@ nonisolated enum MeetingLink {
             case "]" where result.count(where: { $0 == "]" }) > result.count(where: { $0 == "[" }):
                 result = result.dropLast()
             default:
-                return String(result)
+                return result
             }
         }
-        return String(result)
+        return result
     }
 }

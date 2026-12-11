@@ -57,6 +57,15 @@ nonisolated struct CalendarEvent: Equatable, Sendable {
     func isInProgress(at now: Date) -> Bool {
         !isAllDay && start <= now && now < end
     }
+
+    /// Badge title for unconfirmed participation (`Tentative` or `Pending`), or `nil`.
+    var participationBadgeTitle: String? {
+        switch participation {
+        case .tentative: String(localized: "Tentative")
+        case .pending: String(localized: "Pending")
+        case .accepted, .unknown: nil
+        }
+    }
 }
 
 nonisolated extension CalendarEvent {

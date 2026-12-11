@@ -130,3 +130,31 @@ nonisolated enum CalendarNavigation {
         return (displayedMonth < today ? .forward : .backward, isNewMonth || zoom != .month)
     }
 }
+
+/// Mencal's calendar: the user's, with the first weekday from Settings.
+extension Calendar {
+    /// `base` (the user's calendar; tests pass their own region), with the first weekday
+    /// overridden if set (1–7).
+    static func mencal(firstWeekday: Int, base: Calendar = .autoupdatingCurrent) -> Calendar {
+        var calendar = base
+        if (1...7).contains(firstWeekday) {
+            calendar.firstWeekday = firstWeekday
+        }
+        return calendar
+    }
+}
+
+/// How far the calendar is zoomed out. Clicking the title steps out a level,
+/// as in Windows' clock calendar: month → year (pick a month) → decade (pick
+/// a year).
+nonisolated enum CalendarZoom: Sendable {
+    case month, year, decade
+
+    var zoomedOut: CalendarZoom? {
+        switch self {
+        case .month: .year
+        case .year: .decade
+        case .decade: nil
+        }
+    }
+}

@@ -1,4 +1,5 @@
 import AppKit
+import Foundation
 import os
 
 /// The calendar app that everything which isn't read-only is handed to: the
@@ -32,31 +33,45 @@ nonisolated struct CalendarApp: Identifiable, Equatable, Sendable {
         self.name = name
     }
 
+    /// Whether `url` resolves to a protected system app on the Signed System Volume rather than a
+    /// writable path (such as `/System/Volumes/Data/...`) or another app claiming its identifier.
+    nonisolated static func isProtectedSystemAppURL(_ url: URL, appName: String) -> Bool {
+        guard url.isFileURL else { return false }
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        return isProtectedResolvedSystemAppURL(resolved, appName: appName)
+    }
+
+    private nonisolated static func isProtectedResolvedSystemAppURL(_ resolved: URL, appName: String) -> Bool {
+        resolved.pathComponents.map { $0.lowercased() } == ["/", "system", "applications", appName.lowercased()]
+    }
+
     /// Whether `url` resolves to Apple's Calendar on the Signed System Volume rather than a
     /// writable path (such as `/System/Volumes/Data/...`) or another app claiming its identifier.
     nonisolated static func isProtectedAppleCalendarURL(_ url: URL) -> Bool {
-        guard url.isFileURL else { return false }
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
-        return resolved.pathComponents.map { $0.lowercased() } == ["/", "system", "applications", "calendar.app"]
+        isProtectedSystemAppURL(url, appName: "Calendar.app")
     }
 
     private init?(url: URL) {
         guard url.isFileURL else { return nil }
         let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        if Self.isProtectedResolvedSystemAppURL(resolved, appName: "Calendar.app") {
+            self.init(
+                bundleID: Self.appleCalendarID,
+                url: resolved,
+                name: FileManager.default.displayName(atPath: resolved.path)
+            )
+            return
+        }
         guard let bundleID = Bundle(url: resolved)?.bundleIdentifier,
               // Calendar's import helper isn't a calendar app.
               bundleID != "com.apple.CalendarFileHandler",
-              // Apple's Calendar only from the protected system volume, never
-              // another app claiming its identifier.
-              bundleID != Self.appleCalendarID || Self.isProtectedAppleCalendarURL(resolved)
+              bundleID != Self.appleCalendarID
         else { return nil }
         self.init(bundleID: bundleID, url: resolved, name: FileManager.default.displayName(atPath: resolved.path))
     }
 
-    static var appleCalendar: CalendarApp {
-        CalendarApp(url: appleCalendarURL)
-            ?? CalendarApp(bundleID: appleCalendarID, url: appleCalendarURL, name: String(localized: "Calendar"))
-    }
+    static let appleCalendar: CalendarApp = CalendarApp(url: appleCalendarURL)
+        ?? CalendarApp(bundleID: appleCalendarID, url: appleCalendarURL, name: String(localized: "Calendar"))
 
     /// The apps macOS offers for calendar links: Apple's Calendar first,
     /// then the others by name.
@@ -83,7 +98,10 @@ nonisolated struct CalendarApp: Identifiable, Equatable, Sendable {
     /// looked at (rather than a `Bundle` built for every calendar app), and the first of them that
     /// macOS offers for calendar links is used, so a second copy of the app doesn't count against it.
     static func current(defaults: UserDefaults) -> CalendarApp {
-        let chosen = defaults.string(forKey: PrefKey.calendarApp) ?? PrefDefault.calendarApp
+        current(chosenBundleID: defaults.string(forKey: PrefKey.calendarApp) ?? PrefDefault.calendarApp)
+    }
+
+    static func current(chosenBundleID chosen: String) -> CalendarApp {
         guard !chosen.isEmpty else { return systemDefault }
         if chosen == appleCalendarID { return appleCalendar }
         let workspace = NSWorkspace.shared
@@ -218,5 +236,88 @@ nonisolated struct CalendarApp: Identifiable, Equatable, Sendable {
         isAppleCalendar
             ? String(localized: "Mencal only reads your calendars. Add or change events in Calendar.")
             : String(localized: "Mencal only reads your calendars. Add or change events in \(name).")
+    }
+}
+
+extension Logger {
+    /// Mencal's logger for one type. The subsystem is the release bundle ID in every build, so
+    /// one `log stream --predicate 'subsystem == "com.picardas.Mencal"'` sees all of them.
+    nonisolated init(category: String) {
+        self.init(subsystem: "com.picardas.Mencal", category: category)
+    }
+}
+
+/// Opens panes of System Settings.
+enum SystemSettings {
+    nonisolated private static let log = Logger(category: "SystemSettings")
+    private static let systemSettingsURL = URL(fileURLWithPath: "/System/Applications/System Settings.app")
+
+    /// Privacy & Security › Calendars, by the pane's current identifier (checked on
+    /// macOS 27.2, where the legacy `com.apple.preference.security` form still works too).
+    static func openCalendarPrivacy() {
+        let resolved = systemSettingsURL.resolvingSymlinksInPath().standardizedFileURL
+        guard CalendarApp.isProtectedSystemAppURL(resolved, appName: "System Settings.app"),
+              let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Calendars")
+        else { return }
+        NSWorkspace.shared.open([url], withApplicationAt: resolved, configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            guard let error else { return }
+            let nsError = error as NSError
+            log.error("Couldn't open Privacy & Security: \(nsError.domain, privacy: .public) \(nsError.code, privacy: .public)")
+        }
+    }
+}
+
+/// Validates and opens meeting URLs asynchronously via `NSWorkspace`.
+enum MeetingLinkOpener {
+    typealias Opener = @MainActor (URL, @escaping @Sendable ((any Error)?) -> Void) -> Void
+
+    private nonisolated static let log = Logger(category: "MeetingLink")
+    private static let faceTimeURL = URL(fileURLWithPath: "/System/Applications/FaceTime.app")
+    private static let zoomBundleID = "us.zoom.xos"
+
+    /// `NSWorkspace`'s pinned URL opener used outside tests.
+    /// Pins `facetime`/`facetime-audio` to SSV-verified FaceTime.app and `zoommtg` to `us.zoom.xos`.
+    static let workspaceOpener: Opener = { url, done in
+        let scheme = url.scheme?.lowercased()
+        let configuration = NSWorkspace.OpenConfiguration()
+        switch scheme {
+        case "facetime", "facetime-audio":
+            let resolved = faceTimeURL.resolvingSymlinksInPath().standardizedFileURL
+            guard CalendarApp.isProtectedSystemAppURL(resolved, appName: "FaceTime.app") else {
+                done(NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError))
+                return
+            }
+            NSWorkspace.shared.open([url], withApplicationAt: resolved, configuration: configuration) { _, error in
+                done(error)
+            }
+        case "zoommtg":
+            guard let zoomURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: zoomBundleID) else {
+                done(NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError))
+                return
+            }
+            NSWorkspace.shared.open([url], withApplicationAt: zoomURL, configuration: configuration) { _, error in
+                done(error)
+            }
+        default:
+            NSWorkspace.shared.open(url, configuration: configuration) { _, error in
+                done(error)
+            }
+        }
+    }
+
+    /// Validates `url` with `MeetingLink.validated(_:)` and opens it via `opener`.
+    /// Returns `true` when `url` is allowlisted and dispatched, or `false` when rejected.
+    @discardableResult
+    static func open(_ url: URL, opener: @escaping Opener = workspaceOpener) -> Bool {
+        guard let valid = MeetingLink.validated(url) else {
+            log.error("Refused to open untrusted meeting URL")
+            return false
+        }
+        opener(valid) { error in
+            guard let error else { return }
+            let nsError = error as NSError
+            log.error("Couldn't open meeting link: \(nsError.domain, privacy: .public) \(nsError.code, privacy: .public)")
+        }
+        return true
     }
 }

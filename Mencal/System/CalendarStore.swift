@@ -1,3 +1,5 @@
+import AppKit
+import CoreGraphics
 import EventKit
 import Foundation
 import Observation
@@ -36,15 +38,21 @@ final class CalendarStore {
     private var calendarListRevision: Int?
     var hasLoadedCalendarList: Bool { calendarListRevision != nil }
     private(set) var isScreenLocked = false
+    private var isDisplayAsleep = false
+    private var isSystemAsleep = false
+    var isAsleep: Bool { isDisplayAsleep || isSystemAsleep }
 
     @ObservationIgnored private let reader: any EventReading
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let distributedCenter: NotificationCenter
+    @ObservationIgnored private let workspaceCenter: NotificationCenter
+    @ObservationIgnored private let isSessionLocked: () -> Bool
     @ObservationIgnored private var cache = EventCache()
+    @ObservationIgnored private var cachedHiddenIDs: (identities: [CalendarIdentity], ids: Set<String>)?
     @ObservationIgnored private var storeObservation: NotificationCenter.ObservationToken?
     @ObservationIgnored private var timeZoneObservation: NotificationCenter.ObservationToken?
-    @ObservationIgnored private var screenLockObserver: (any NSObjectProtocol)?
-    @ObservationIgnored private var screenUnlockObserver: (any NSObjectProtocol)?
+    @ObservationIgnored private var distributedObservers: [any NSObjectProtocol] = []
+    @ObservationIgnored private var workspaceObservers: [any NSObjectProtocol] = []
     /// Debounce window so a sync burst bumps `revision` once.
     @ObservationIgnored private let changeDebounce: Duration
     @ObservationIgnored private var pendingChange: Task<Void, Never>?
@@ -64,7 +72,12 @@ final class CalendarStore {
     nonisolated static let screenUnlockedNotification = Notification.Name("com.apple.screenIsUnlocked")
 
     private var shouldApplyChangesLive: Bool {
-        !isScreenLocked && (isMenuOpen || settingsShown > 0 || isMenuBarLive)
+        !isScreenLocked && !isAsleep && (isMenuOpen || settingsShown > 0 || isMenuBarLive)
+    }
+
+    nonisolated static func currentSessionLocked() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (session["CGSSessionScreenIsLocked"] as? Bool) == true
     }
 
     /// The defaults, notification centers, wait, reader and authorization status are parameters so
@@ -74,17 +87,22 @@ final class CalendarStore {
         defaults: UserDefaults = .standard,
         center: NotificationCenter = .default,
         distributedCenter: NotificationCenter = DistributedNotificationCenter.default(),
+        workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
         changeDebounce: Duration = .milliseconds(300),
         reader: any EventReading = EventReader(),
-        authorizationStatus: @escaping () -> EKAuthorizationStatus = { EKEventStore.authorizationStatus(for: .event) }
+        authorizationStatus: @escaping () -> EKAuthorizationStatus = { EKEventStore.authorizationStatus(for: .event) },
+        isSessionLocked: @escaping () -> Bool = { CalendarStore.currentSessionLocked() }
     ) {
         self.defaults = defaults
         self.distributedCenter = distributedCenter
+        self.workspaceCenter = workspaceCenter
+        self.isSessionLocked = isSessionLocked
         self.reader = reader
         self.changeDebounce = changeDebounce
         self.authorizationStatus = authorizationStatus
         hidden = HiddenCalendars(defaults: defaults)
         access = Self.access(for: authorizationStatus())
+        isScreenLocked = isSessionLocked()
         // Every store in the process: only the reader's exists, and it may not be created yet.
         storeObservation = center.addObserver(of: EKEventStore.self, for: .changed) { [weak self] _ in
             self?.storeChanged()
@@ -92,38 +110,47 @@ final class CalendarStore {
         timeZoneObservation = center.addObserver(of: TimeZone.self, for: .systemTimeZoneDidChange) { [weak self] _ in
             self?.timeZoneChanged()
         }
-        screenLockObserver = distributedCenter.addObserver(
-            forName: Self.screenLockedNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated { self?.screenDidLock() }
-            } else {
-                Task { @MainActor [weak self] in self?.screenDidLock() }
+
+        func observe(
+            _ targetCenter: NotificationCenter,
+            name: Notification.Name,
+            handler: @escaping @MainActor (CalendarStore) -> Void
+        ) -> any NSObjectProtocol {
+            targetCenter.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        if let self { handler(self) }
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        if let self { handler(self) }
+                    }
+                }
             }
         }
-        screenUnlockObserver = distributedCenter.addObserver(
-            forName: Self.screenUnlockedNotification,
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated { self?.screenDidUnlock() }
-            } else {
-                Task { @MainActor [weak self] in self?.screenDidUnlock() }
-            }
-        }
+
+        distributedObservers = [
+            observe(distributedCenter, name: Self.screenLockedNotification) { $0.screenDidLock() },
+            observe(distributedCenter, name: Self.screenUnlockedNotification) { $0.screenDidUnlock() },
+        ]
+        workspaceObservers = [
+            observe(workspaceCenter, name: NSWorkspace.screensDidSleepNotification) { $0.displayDidSleep() },
+            observe(workspaceCenter, name: NSWorkspace.screensDidWakeNotification) { $0.displayDidWake() },
+            observe(workspaceCenter, name: NSWorkspace.willSleepNotification) { $0.systemWillSleep() },
+            observe(workspaceCenter, name: NSWorkspace.didWakeNotification) { $0.systemDidWake() },
+            observe(workspaceCenter, name: NSWorkspace.sessionDidResignActiveNotification) { $0.screenDidLock() },
+            observe(workspaceCenter, name: NSWorkspace.sessionDidBecomeActiveNotification) { $0.screenDidUnlock() },
+        ]
     }
 
     isolated deinit {
         pendingChange?.cancel()
         reconcileTask?.cancel()
-        if let screenLockObserver {
-            distributedCenter.removeObserver(screenLockObserver)
+        for observer in distributedObservers {
+            distributedCenter.removeObserver(observer)
         }
-        if let screenUnlockObserver {
-            distributedCenter.removeObserver(screenUnlockObserver)
+        for observer in workspaceObservers {
+            workspaceCenter.removeObserver(observer)
         }
     }
 
@@ -167,7 +194,7 @@ final class CalendarStore {
         guard enabled != isMenuBarLive else { return }
         isMenuBarLive = enabled
         if enabled {
-            if !isScreenLocked {
+            if !isScreenLocked && !isAsleep {
                 applyPendingChange()
             }
         } else if !shouldApplyChangesLive, let pendingChange {
@@ -218,6 +245,7 @@ final class CalendarStore {
         isScreenLocked = true
         lockGeneration &+= 1
         cache.removeAll()
+        cachedHiddenIDs = nil
         calendarList = []
         calendarListRevision = nil
         reconcileTask?.cancel()
@@ -234,15 +262,50 @@ final class CalendarStore {
 
     /// Resumes live updates and reloads Settings' calendar list (if shown) when the screen unlocks.
     func screenDidUnlock() {
-        guard isScreenLocked else { return }
+        guard isScreenLocked, !isSessionLocked() else { return }
         isScreenLocked = false
         if hasPendingChange && shouldApplyChangesLive {
             applyPendingChange()
         }
-        if settingsShown > 0 && calendarListRevision == nil {
+        if settingsShown > 0 && calendarListRevision == nil && !isAsleep {
             Task { [weak self] in
                 await self?.loadCalendarList()
             }
+        }
+    }
+
+    func displayDidSleep() {
+        isDisplayAsleep = true
+        pauseForSleep()
+    }
+
+    func displayDidWake() {
+        isDisplayAsleep = false
+        resumeFromSleepIfAwake()
+    }
+
+    func systemWillSleep() {
+        isSystemAsleep = true
+        pauseForSleep()
+    }
+
+    func systemDidWake() {
+        isSystemAsleep = false
+        resumeFromSleepIfAwake()
+    }
+
+    private func pauseForSleep() {
+        if let pendingChange {
+            pendingChange.cancel()
+            self.pendingChange = nil
+            hasPendingChange = true
+        }
+    }
+
+    private func resumeFromSleepIfAwake() {
+        guard !isAsleep, !isScreenLocked else { return }
+        if hasPendingChange && shouldApplyChangesLive {
+            applyPendingChange()
         }
     }
 
@@ -290,6 +353,7 @@ final class CalendarStore {
     func reconcileHidden(with calendars: [CalendarInfo]) {
         guard let updated = hidden.reconciled(with: calendars.map(\.identity)) else { return }
         hidden = updated
+        cachedHiddenIDs = nil
         hidden.save(to: defaults)
     }
 
@@ -396,11 +460,15 @@ final class CalendarStore {
 
     /// Which of `calendars` are hidden now (Settings reads the list once and asks once).
     func hiddenIDs(among calendars: [CalendarInfo]) -> Set<String> {
-        hidden.hiddenIDs(among: calendars.map(\.identity))
-    }
-
-    func isHidden(_ calendar: CalendarInfo) -> Bool {
-        hidden.hiddenIDs(among: currentIdentities(including: [calendar])).contains(calendar.id)
+        if let cachedHiddenIDs,
+           cachedHiddenIDs.identities.count == calendars.count,
+           zip(cachedHiddenIDs.identities, calendars).allSatisfy({ $0 == $1.identity }) {
+            return cachedHiddenIDs.ids
+        }
+        let identities = calendars.map(\.identity)
+        let ids = hidden.hiddenIDs(among: identities)
+        cachedHiddenIDs = (identities, ids)
+        return ids
     }
 
     func setHidden(_ isHidden: Bool, for calendar: CalendarInfo) {
@@ -413,6 +481,7 @@ final class CalendarStore {
         for calendar in calendars {
             hidden.setHidden(isHidden, calendar: calendar.identity, among: identities)
         }
+        cachedHiddenIDs = nil
         hidden.save(to: defaults)
         revision += 1
     }

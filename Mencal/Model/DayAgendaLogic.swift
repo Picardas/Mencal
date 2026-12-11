@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Pure presentation logic for the selected day's agenda panel: date header,
@@ -43,9 +44,6 @@ enum DayAgendaLogic {
             self.emptyMessage = emptyMessage
             self.upcomingDays = upcomingDays
         }
-
-        /// Total events collapsed behind "N more events" (overflowing kept events plus any beyond the cap).
-        var moreCount: Int { overflowUpcoming.count + beyondCap }
     }
 
     /// Builds the agenda state for `selection`, or `nil` when calendar access isn't granted.
@@ -102,21 +100,7 @@ enum DayAgendaLogic {
         calendar: Calendar,
         locale: Locale? = nil
     ) -> String {
-        var style = Date.FormatStyle(locale: locale ?? .autoupdatingCurrent, calendar: calendar, timeZone: calendar.timeZone)
-            .weekday(.wide).day().month(.wide)
-        if !calendar.isDate(day, equalTo: today, toGranularity: .year) {
-            style = style.year()
-        }
-        let date = day.formatted(style)
-        let offset = EventLayout.dayOffset(from: today, to: day, calendar: calendar)
-        guard abs(offset) <= 1 else { return date }
-        let formatter = locale.map(makeRelativeFormatter) ?? relativeFormatter
-        let relative = formatter.localizedString(from: DateComponents(day: offset))
-        return String(
-            localized: "menu.header.relativeDate",
-            defaultValue: "\(relative) \(date)",
-            comment: "Relative day name (Today, Tomorrow, Yesterday), then the formatted date"
-        )
+        dayHeaderParts(for: day, today: today, calendar: calendar, locale: locale).full
     }
 
     /// "Today Friday 20 November", or just the date beyond tomorrow, with
@@ -134,13 +118,23 @@ enum DayAgendaLogic {
         calendar: Calendar,
         locale: Locale? = nil
     ) -> (full: String, emphasizedRange: Range<String.Index>?) {
-        let full = dayHeaderTitle(for: day, today: today, calendar: calendar, locale: locale)
+        var style = Date.FormatStyle(locale: locale ?? .autoupdatingCurrent, calendar: calendar, timeZone: calendar.timeZone)
+            .weekday(.wide).day().month(.wide)
+        if !calendar.isDate(day, equalTo: today, toGranularity: .year) {
+            style = style.year()
+        }
+        let date = day.formatted(style)
         let offset = EventLayout.dayOffset(from: today, to: day, calendar: calendar)
         guard abs(offset) <= 1 else {
-            return (full, full.startIndex..<full.endIndex)
+            return (date, date.startIndex..<date.endIndex)
         }
         let formatter = locale.map(makeRelativeFormatter) ?? relativeFormatter
         let relative = formatter.localizedString(from: DateComponents(day: offset))
+        let full = String(
+            localized: "menu.header.relativeDate",
+            defaultValue: "\(relative) \(date)",
+            comment: "Relative day name (Today, Tomorrow, Yesterday), then the formatted date"
+        )
         return (full, full.range(of: relative))
     }
 
@@ -185,22 +179,15 @@ enum DayAgendaLogic {
         if !sameYear {
             style = style.year()
         }
-        let full = day.formatted(style)
-        let weekday = day.formatted(
-            Date.FormatStyle(locale: resolvedLocale, calendar: calendar, timeZone: calendar.timeZone).weekday(.wide)
-        )
-        return (full, emphasizedRange(of: weekday, in: full))
-    }
-
-    /// Sentence-case day heading for compact upcoming groups (e.g. `"Tomorrow 28 Nov"`,
-    /// `"Sunday 29 Nov"`), keeping full localization and zero all-caps styling.
-    static func compactUpcomingDayTitle(
-        for day: Date,
-        today: Date,
-        calendar: Calendar,
-        locale: Locale? = nil
-    ) -> String {
-        compactUpcomingDayParts(for: day, today: today, calendar: calendar, locale: locale).full
+        let attributed = day.formatted(style.attributedStyle)
+        let full = String(attributed.characters)
+        for run in attributed.runs where run.dateField == .weekday {
+            let lowerOffset = attributed.characters.distance(from: attributed.startIndex, to: run.range.lowerBound)
+            let upperOffset = attributed.characters.distance(from: attributed.startIndex, to: run.range.upperBound)
+            let range = full.index(full.startIndex, offsetBy: lowerOffset)..<full.index(full.startIndex, offsetBy: upperOffset)
+            return (full, range)
+        }
+        return (full, full.startIndex..<full.endIndex)
     }
 
     /// Compact right-aligned start time for future events (`"10:00"`, `"All-day"`, or `"Until 09:30"`).
@@ -254,12 +241,11 @@ enum DayAgendaLogic {
 
         let urlPrefixes = ["http://", "https://", "zoommtg://", "facetime://", "facetime-audio://"]
         let nonURLTokens = raw.split(whereSeparator: \.isWhitespace).filter { token in
-            var trimmed = String(token)
+            var trimmed = token
             while let first = trimmed.first, first == "(" || first == "[" || first == "<" {
-                trimmed.removeFirst()
+                trimmed = trimmed.dropFirst()
             }
-            let lower = trimmed.lowercased()
-            return !urlPrefixes.contains { lower.hasPrefix($0) }
+            return !urlPrefixes.contains { MeetingLink.hasASCIIPrefix(trimmed, lowercasePrefix: $0) }
         }
 
         if !nonURLTokens.isEmpty {
@@ -353,5 +339,70 @@ enum DayAgendaLogic {
         formatter.dateTimeStyle = .named
         formatter.formattingContext = .beginningOfSentence
         return formatter
+    }
+}
+
+/// The selected day and its events, which StatusItemController shows as
+/// menu items below the calendar.
+struct DaySelection {
+    let day: Date
+    let today: Date
+    let now: Date
+    let calendar: Calendar
+    /// Nil when calendar access isn't granted.
+    let events: DayEvents?
+    /// The calendar view's width, which event titles are shortened to fit.
+    let width: CGFloat
+    /// Lookahead upcoming day groups when `agendaRange == .upcomingWeek`.
+    let upcomingDays: [AgendaRange.UpcomingDayGroup]
+    /// Today's finished events are "earlier"; other days show everything as
+    /// upcoming.
+    let split: (past: [CalendarEvent], upcoming: [CalendarEvent])
+
+    init(
+        day: Date,
+        today: Date,
+        now: Date,
+        calendar: Calendar,
+        events: DayEvents?,
+        width: CGFloat,
+        upcomingDays: [AgendaRange.UpcomingDayGroup] = []
+    ) {
+        self.day = day
+        self.today = today
+        self.now = now
+        self.calendar = calendar
+        self.events = events
+        self.width = width
+        self.upcomingDays = upcomingDays
+        let all = events?.events ?? []
+        if day == today {
+            var past: [CalendarEvent] = []
+            var upcoming: [CalendarEvent] = []
+            for event in all {
+                if event.end <= now {
+                    past.append(event)
+                } else {
+                    upcoming.append(event)
+                }
+            }
+            self.split = (past, upcoming)
+        } else {
+            self.split = ([], all)
+        }
+    }
+
+    /// Whether this shows the same menu items as `other`, so the
+    /// menu needn't rebuild them (and reset the highlight, close an open
+    /// submenu or shift rows under the pointer) after a sync that changed
+    /// nothing visible here.
+    func showsSameItems(as other: DaySelection) -> Bool {
+        day == other.day && today == other.today && width == other.width
+            && calendar == other.calendar && events == other.events
+            && split.past.count == other.split.past.count
+            && (day != today || split.upcoming.elementsEqual(other.split.upcoming) {
+                $0.isInProgress(at: now) == $1.isInProgress(at: other.now)
+            })
+            && upcomingDays == other.upcomingDays
     }
 }

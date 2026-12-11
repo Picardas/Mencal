@@ -17,22 +17,26 @@ final class DateTicker {
     @ObservationIgnored private var dayChanges: Task<Void, Never>?
     @ObservationIgnored private var minuteTask: Task<Void, Never>?
     @ObservationIgnored private var isMinuteTicksEnabled = false
+    @ObservationIgnored private var lastTimeZoneID: String
+    @ObservationIgnored private var lastLocaleID: String
 
     /// The centers, clock and sleep are parameters so tests can drive them.
     init(
         center: NotificationCenter = .default,
         workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
         clock: @escaping () -> Date = Date.init,
-        sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0, tolerance: .seconds(1)) }
     ) {
         self.clock = clock
         self.sleep = sleep
         now = clock()
+        lastTimeZoneID = TimeZone.current.identifier
+        lastLocaleID = Locale.current.identifier
         observations = [
             center.addObserver(of: Date.self, for: .systemClockDidChange) { [weak self] _ in self?.refresh() },
             center.addObserver(of: TimeZone.self, for: .systemTimeZoneDidChange) { [weak self] _ in self?.refresh() },
             center.addObserver(of: Locale.self, for: .currentLocaleDidChange) { [weak self] _ in self?.refresh() },
-            workspaceCenter.addObserver(of: NSWorkspace.shared, for: .didWake) { [weak self] _ in self?.refresh() },
+            workspaceCenter.addObserver(of: NSWorkspace.shared, for: .didWake) { [weak self] _ in self?.handleWake() },
         ]
         // The day change is an asynchronous message, read on the main actor until the ticker goes.
         dayChanges = Task { [weak self] in
@@ -58,10 +62,35 @@ final class DateTicker {
     }
 
     func refresh() {
-        now = clock()
+        lastTimeZoneID = TimeZone.current.identifier
+        lastLocaleID = Locale.current.identifier
+        let next = clock()
+        if next != now {
+            now = next
+        }
         if isMinuteTicksEnabled {
             restartMinuteTicks()
         }
+    }
+
+    private func handleWake() {
+        let next = clock()
+        let currentTZ = TimeZone.current.identifier
+        let currentLocale = Locale.current.identifier
+        if Self.minuteBucket(of: next) != Self.minuteBucket(of: now)
+            || currentTZ != lastTimeZoneID
+            || currentLocale != lastLocaleID {
+            lastTimeZoneID = currentTZ
+            lastLocaleID = currentLocale
+            now = next
+        }
+        if isMinuteTicksEnabled {
+            restartMinuteTicks()
+        }
+    }
+
+    private nonisolated static func minuteBucket(of date: Date) -> Int64 {
+        Int64(floor(date.timeIntervalSinceReferenceDate / 60))
     }
 
     /// Duration from `date` until the start of the next minute.
@@ -87,7 +116,10 @@ final class DateTicker {
                     return
                 }
                 guard !Task.isCancelled, let ticker = self, ticker.isMinuteTicksEnabled else { return }
-                ticker.now = clock()
+                let next = clock()
+                if next != ticker.now {
+                    ticker.now = next
+                }
             }
         }
     }

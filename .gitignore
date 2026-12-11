@@ -5,6 +5,8 @@ build/
 DerivedData/
 xcuserdata/
 *.xcuserstate
+*.xcresult
+.swiftpm/
 # Python bytecode cache
 __pycache__/
 # Local signing (team and identity); see Config/Mencal.xcconfig

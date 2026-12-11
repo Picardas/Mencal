@@ -4,19 +4,6 @@ import Synchronization
 import Testing
 @testable import Mencal
 
-/// True in Xcode's test host, which runs the tests inside the sandboxed app; false in the harness
-/// (`Tools/test-unit.sh`), which isn't sandboxed.
-nonisolated var isSandboxedTestHost: Bool { ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil }
-
-extension Trait where Self == ConditionTrait {
-    /// Skips a test or suite in Xcode's sandboxed test host, where `why` says what it needs that the
-    /// sandbox refuses; it runs in the harness (`Tools/test-unit.sh`).
-    static func notInSandbox(_ why: Comment, sourceLocation: SourceLocation = #_sourceLocation) -> Self {
-        .enabled(if: !isSandboxedTestHost, Comment(rawValue: "sandboxed test host: " + why.rawValue),
-                 sourceLocation: sourceLocation)
-    }
-}
-
 /// How long a test waits for a step that needs the main actor. Every suite runs in parallel and
 /// shares it, so in a full run a step can wait seconds behind other suites' work: about 6.5 s at
 /// worst in the SwiftPM harness, and more under the Thread Sanitizer. A wait ends as soon as its

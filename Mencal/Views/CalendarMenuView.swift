@@ -1,4 +1,5 @@
 import AppKit
+import Foundation
 import SwiftUI
 
 /// Mencal's dropdown calendar: a month grid and, when calendar access isn't
@@ -40,7 +41,7 @@ struct CalendarMenuView: View {
 
     /// Starts on `now`'s month, with its day selected: the ticker's `now`, which is also what
     /// "today" is read from, so the two always agree.
-    init(now: Date, calendar: Calendar, calendarApp _: CalendarApp = .current) {
+    init(now: Date, calendar: Calendar) {
         let opening = CalendarNavigation.opening(now: now, calendar: calendar)
         _displayedMonth = State(initialValue: opening.displayedMonth)
         _selectedDay = State(initialValue: opening.selectedDay)
@@ -147,24 +148,35 @@ struct CalendarMenuView: View {
             lookaheadState.reset()
         }
         // Runs on the first layout, before the menu measures its items.
-        .onChange(of: fetchKey, initial: true) { reloadEvents() }
+        .onChange(of: fetchKey, initial: true) { reloadEvents(key: fetchKey, days: days) }
         // A new day in the same grid needs no fetch. When a fetch is due
         // (the day left the grid, or the month changed with it), the reload
         // publishes instead, so consumers don't see stale events.
         .onChange(of: selectedDay) {
-            if self.fetchKey(in: self.calendar) == loadedKey {
-                syncLookaheadAndPublish()
+            if fetchKey == loadedKey {
+                syncLookaheadAndPublish(calendar: calendar, today: today, fetchKey: fetchKey)
             }
         }
         // Which of today's events are finished or in progress.
         .onChange(of: ticker.now) {
-            if self.fetchKey(in: self.calendar) == loadedKey {
-                syncLookaheadAndPublish()
+            if fetchKey == loadedKey {
+                syncLookaheadAndPublish(calendar: calendar, today: today, fetchKey: fetchKey)
             }
         }
         .onChange(of: agendaRange) {
-            if self.fetchKey(in: self.calendar) == loadedKey {
-                syncLookaheadAndPublish()
+            if fetchKey == loadedKey {
+                syncLookaheadAndPublish(calendar: calendar, today: today, fetchKey: fetchKey)
+            }
+        }
+        .onChange(of: store.isScreenLocked) { _, locked in
+            if locked {
+                loadTask?.cancel()
+                loadTask = nil
+                lookaheadTask?.cancel()
+                lookaheadTask = nil
+                eventsByDay = [:]
+                lookaheadState.reset()
+                loadedKey = nil
             }
         }
         // Swipes and scroll-wheel clicks over the calendar (see
@@ -362,12 +374,12 @@ struct CalendarMenuView: View {
     /// Reads the grid's events and groups them by day. What's already cached (or empty when access
     /// isn't granted on first layout) is shown immediately; anything cold is read off the main
     /// thread, and a read overtaken by further navigation is dropped.
-    private func reloadEvents() {
+    private func reloadEvents(key: FetchKey?, days: [Date]) {
         let calendar = calendar
-        guard let key = fetchKey(in: calendar) else { return }
+        guard let key else { return }
         loadTask?.cancel()
         if store.access != .granted, loadedKey == nil {
-            show(key, grid: [], extraDay: nil, extraEvents: nil)
+            show(key, days: days, grid: [], extraDay: nil, extraEvents: nil, calendar: calendar)
             return
         }
         let plan = EventFetchPlan.decide(
@@ -379,11 +391,11 @@ struct CalendarMenuView: View {
         if plan.read == .now, let grid = store.cachedEvents(in: key.grid) {
             if let extraInterval = plan.extraInterval {
                 if let extraEvents = store.cachedEvents(in: extraInterval) {
-                    show(key, grid: grid, extraDay: kept, extraEvents: extraEvents)
+                    show(key, days: days, grid: grid, extraDay: kept, extraEvents: extraEvents, calendar: calendar)
                     return
                 }
             } else {
-                show(key, grid: grid, extraDay: kept, extraEvents: nil)
+                show(key, days: days, grid: grid, extraDay: kept, extraEvents: nil, calendar: calendar)
                 return
             }
         }
@@ -392,20 +404,26 @@ struct CalendarMenuView: View {
             let grid = await store.loadEvents(in: key.grid)
             var extraEvents: [CalendarEvent]?
             if let extraInterval { extraEvents = await store.loadEvents(in: extraInterval) }
-            guard !Task.isCancelled, EventFetchPlan.isCurrent(key, current: fetchKey(in: self.calendar)) else { return }
-            show(key, grid: grid, extraDay: kept, extraEvents: extraEvents)
+            let currentCalendar = self.calendar
+            guard !Task.isCancelled, EventFetchPlan.isCurrent(key, current: fetchKey(in: currentCalendar)) else { return }
+            show(key, days: days, grid: grid, extraDay: kept, extraEvents: extraEvents, calendar: currentCalendar)
         }
     }
 
-    private func show(_ key: FetchKey, grid: [CalendarEvent], extraDay kept: DayEvents?, extraEvents: [CalendarEvent]?) {
-        let calendar = calendar
-        let days = EventLayout.gridDays(for: displayedMonth, calendar: calendar)
+    private func show(
+        _ key: FetchKey,
+        days: [Date],
+        grid: [CalendarEvent],
+        extraDay kept: DayEvents?,
+        extraEvents: [CalendarEvent]?,
+        calendar: Calendar
+    ) {
         let buckets = EventFetchPlan.buckets(
             key: key, grid: grid, gridDays: days, kept: kept, extraEvents: extraEvents, calendar: calendar
         )
         eventsByDay = buckets
         loadedKey = key
-        syncLookaheadAndPublish(from: buckets)
+        syncLookaheadAndPublish(from: buckets, calendar: calendar, today: today(in: calendar), fetchKey: key)
     }
 
     private nonisolated struct LookaheadKey: Equatable, Sendable {
@@ -413,11 +431,6 @@ struct CalendarMenuView: View {
         let revision: Int
         let showAllDayEvents: Bool
         let timeZoneID: String
-    }
-
-    private var agendaEventsByDay: [Date: DayEvents] {
-        if lookaheadState.events.isEmpty { return eventsByDay }
-        return eventsByDay.merging(lookaheadState.events) { current, _ in current }
     }
 
     private func selectedUpcomingCount(for dayEvents: DayEvents?, today: Date) -> Int {
@@ -429,11 +442,12 @@ struct CalendarMenuView: View {
     private func desiredLookahead(
         calendar: Calendar,
         today: Date,
+        fetchKey: FetchKey? = nil,
         buckets: [Date: DayEvents]? = nil
     ) -> (key: LookaheadKey, days: [Date])? {
         guard store.access == .granted,
               let loadedKey,
-              fetchKey(in: calendar) == loadedKey
+              (fetchKey ?? self.fetchKey(in: calendar)) == loadedKey
         else { return nil }
 
         let dayEvents = (buckets ?? eventsByDay)[selectedDay]
@@ -462,10 +476,13 @@ struct CalendarMenuView: View {
         return (key, missingDays)
     }
 
-    private func syncLookaheadAndPublish(from buckets: [Date: DayEvents]? = nil) {
-        let calendar = calendar
-        let today = today(in: calendar)
-        let desired = desiredLookahead(calendar: calendar, today: today, buckets: buckets)
+    private func syncLookaheadAndPublish(
+        from buckets: [Date: DayEvents]? = nil,
+        calendar: Calendar,
+        today: Date,
+        fetchKey: FetchKey?
+    ) {
+        let desired = desiredLookahead(calendar: calendar, today: today, fetchKey: fetchKey, buckets: buckets)
         let cached: [Date: DayEvents]? = if let desired,
             lookaheadState.committedKey != desired.key,
             lookaheadState.pendingKey != desired.key,
@@ -533,15 +550,13 @@ struct CalendarMenuView: View {
         let selectedUpcomingCount = selectedUpcomingCount(for: dayEvents, today: today)
         let upcomingDays: [AgendaRange.UpcomingDayGroup]
         if dayEvents != nil {
-            let mergedEvents = buckets.map { base in
-                lookaheadState.events.isEmpty ? base : base.merging(lookaheadState.events) { current, _ in current }
-            } ?? agendaEventsByDay
+            let base = buckets ?? eventsByDay
             upcomingDays = AgendaRange.upcomingGroups(
                 mode: agendaRange,
                 selectedDay: selectedDay,
                 today: today,
                 selectedUpcomingCount: selectedUpcomingCount,
-                eventsByDay: mergedEvents,
+                eventsForDay: { base[$0] ?? lookaheadState.events[$0] },
                 calendar: calendar
             )
         } else {
@@ -787,5 +802,88 @@ private struct AccessPrompt: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 8)
+    }
+}
+
+/// What the menu says in place of events when it can't read them, and what its button does, for
+/// each kind of calendar access.
+struct AccessPromptContent {
+    enum Action: Equatable {
+        case requestAccess
+        case openPrivacySettings
+    }
+
+    let message: LocalizedStringResource
+    /// Nil when there's nothing the user can do here (access managed by an administrator).
+    let action: Action?
+
+    /// Nil when access is granted.
+    init?(_ access: CalendarStore.Access) {
+        switch access {
+        case .granted:
+            return nil
+        case .notDetermined:
+            message = "Mencal only reads your calendars. Changes are always made in your calendar app."
+            action = .requestAccess
+        case .denied:
+            message = "Mencal needs access to your calendars. Turn it on in Privacy & Security, then reopen this menu."
+            action = .openPrivacySettings
+        case .writeOnly:
+            message = "Mencal can only add events with this access, so it can't show them. Choose Full Access in Privacy & Security, then reopen this menu."
+            action = .openPrivacySettings
+        case .restricted:
+            message = "Calendar access is managed by your administrator."
+            action = nil
+        }
+    }
+}
+
+/// The calendar's transitions and animations, in one place, all following Reduce Motion. With it
+/// on, nothing moves: slides, zooms and the rolling title become dissolves, as in Apple's apps, and
+/// the selection mark fades from day to day.
+enum CalendarMotion: Equatable {
+    /// The next or previous month, year or decade pushes in from `Edge`.
+    case slide(Edge)
+    /// Zooming between the month grid and the pickers.
+    case zoom
+    /// Reduce Motion: the new content cross-fades with the old.
+    case dissolve
+
+    static func step(from edge: Edge, reduceMotion: Bool) -> CalendarMotion {
+        reduceMotion ? .dissolve : .slide(edge)
+    }
+
+    static func zoom(reduceMotion: Bool) -> CalendarMotion {
+        reduceMotion ? .dissolve : .zoom
+    }
+
+    var transition: AnyTransition {
+        switch self {
+        case .slide(let edge): .push(from: edge)
+        case .zoom: .scale(scale: 0.92).combined(with: .opacity)
+        case .dissolve: .opacity
+        }
+    }
+
+    /// Stepping, zooming and picking; the system's default short fade with Reduce Motion.
+    static func animation(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .default : .snappy(duration: 0.28)
+    }
+
+    /// Back to today within the month already shown.
+    static func todayAnimation(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .default : .smooth
+    }
+
+    /// The selection moving to another day (with Reduce Motion it fades rather than slides; see
+    /// `CalendarCellMark`).
+    static func selectionAnimation(reduceMotion: Bool) -> Animation {
+        reduceMotion ? .default : .bouncy(duration: 0.3)
+    }
+
+    /// The title changing: its digits roll, or with Reduce Motion it cross-fades. The roll costs
+    /// memory after long browsing.
+    static func titleTransition(reduceMotion: Bool) -> ContentTransition {
+        reduceMotion ? .opacity : .numericText()
     }
 }

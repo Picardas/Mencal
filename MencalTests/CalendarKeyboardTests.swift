@@ -188,12 +188,12 @@ import Testing
     @Test func bridgeIncrementsSerialAndDeliversKeyOnce() {
         let bridge = CalendarKeyBridge()
         #expect(bridge.serial == 0)
-        #expect(bridge.takeKey() == nil)
+        #expect(bridge.takeKeys().isEmpty)
 
         bridge.send(.rightArrow)
         #expect(bridge.serial == 1)
-        #expect(bridge.takeKey() == .rightArrow)
-        #expect(bridge.takeKey() == nil)
+        #expect(bridge.takeKeys() == [.rightArrow])
+        #expect(bridge.takeKeys().isEmpty)
 
         bridge.send(.upArrow)
         let afterUp = bridge.serial
@@ -201,7 +201,6 @@ import Testing
         #expect(bridge.serial > afterUp)
         #expect(bridge.takeKeys() == [.upArrow, .escape])
         #expect(bridge.takeKeys().isEmpty)
-        #expect(bridge.takeKey() == nil)
     }
 
     @Test func disablesNonEscapeShortcutsWhenPreferenceIsOff() {

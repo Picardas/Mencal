@@ -20,11 +20,27 @@ enum DayEventMenuItems {
     struct DisclosureRows {
         /// Rows the section can show, not counting day headers or an overflow item.
         let count: Int
+        /// Predicted height in points for `limit` rows (`0...count`), without allocating submenus.
+        private let measure: (_ limit: Int, _ metrics: MenuHeightMetrics) -> CGFloat
         /// The items for `limit` rows (`0...count`), with any day headers or overflow item.
         let items: (_ limit: Int) -> [NSMenuItem]
 
+        init(
+            count: Int,
+            measure: ((_ limit: Int, _ metrics: MenuHeightMetrics) -> CGFloat)? = nil,
+            items: @escaping (_ limit: Int) -> [NSMenuItem]
+        ) {
+            self.count = count
+            self.measure = measure ?? { limit, metrics in metrics.height(of: items(limit)) }
+            self.items = items
+        }
+
         /// The items for every row.
         var allItems: [NSMenuItem] { items(count) }
+
+        func height(_ limit: Int, _ metrics: MenuHeightMetrics) -> CGFloat {
+            measure(limit, metrics)
+        }
     }
 
     /// `groups`' rows up to `maxRows` event rows (all when nil), prepending each visible
@@ -45,41 +61,25 @@ enum DayEventMenuItems {
         return items
     }
 
-    /// Convenience helper building all items up to `limit` (ignoring overflow screen trimming).
-    static func items(
-        for selection: DaySelection,
-        limit: Int = maxShownEvents,
-        isUpcomingExpanded: Bool = true,
-        isEarlierExpanded: Bool = false,
-        namesCalendar: Bool = NSWorkspace.shared.accessibilityDisplayShouldDifferentiateWithoutColor,
-        fitter: TextFitter,
-        bars: BarImages,
-        calendarApp: CalendarApp,
-        target: AnyObject,
-        openEvent: Selector,
-        openCalendar: Selector,
-        onOpenEvent: ((CalendarEvent) -> Void)? = nil,
-        onJoinMeeting: ((URL) -> Void)? = nil,
-        onToggleEarlier: ((NSMenuItem, Bool, @escaping () -> DisclosureRows) -> Void)? = nil,
-        onToggleUpcoming: ((NSMenuItem, Bool, @escaping () -> DisclosureRows) -> Void)? = nil
-    ) -> [NSMenuItem] {
-        parts(
-            for: selection,
-            maxLimit: limit,
-            isUpcomingExpanded: isUpcomingExpanded,
-            isEarlierExpanded: isEarlierExpanded,
-            namesCalendar: namesCalendar,
-            fitter: fitter,
-            bars: bars,
-            calendarApp: calendarApp,
-            target: target,
-            openEvent: openEvent,
-            openCalendar: openCalendar,
-            onOpenEvent: onOpenEvent,
-            onJoinMeeting: onJoinMeeting,
-            onToggleEarlier: onToggleEarlier,
-            onToggleUpcoming: onToggleUpcoming
-        )?.items(limit: limit) ?? []
+    /// Predicted height in points of `visibleUpcomingItems(groups, maxRows: maxRows)` without allocating arrays.
+    static func visibleUpcomingHeight(
+        _ groups: [UpcomingGroup],
+        maxRows: Int? = nil,
+        metrics: MenuHeightMetrics
+    ) -> CGFloat {
+        guard !groups.isEmpty else { return 0 }
+        var remaining = maxRows ?? groups.reduce(0) { $0 + $1.rows.count }
+        guard remaining > 0 else { return 0 }
+        var height: CGFloat = 0
+        for group in groups {
+            let takenCount = min(group.rows.count, remaining)
+            guard takenCount > 0 else { continue }
+            height += metrics.height(of: group.header)
+            height += group.rows.prefix(takenCount).reduce(0) { $0 + metrics.height(of: $1) }
+            remaining -= takenCount
+            if remaining == 0 { break }
+        }
+        return height
     }
 
     /// The selected day's items split into parts so `StatusItemController` can trim upcoming rows
@@ -92,6 +92,8 @@ enum DayEventMenuItems {
         let rowsAreEvents: Bool
         /// Overflow row after `rows` for a shown-row `limit`: "N more events" or the calendar link.
         let trailing: (_ limit: Int) -> [NSMenuItem]
+        /// Events past `EventLayout.maxEventsPerDay`.
+        let beyondCap: Int
         /// Subordinate inline disclosure toggle item for today's finished events (`[]` if none).
         let earlierDisclosure: [NSMenuItem]
         /// Whether `earlierDisclosure` starts expanded; its rows aren't in `items(...)` but are
@@ -116,6 +118,36 @@ enum DayEventMenuItems {
 
         func visibleUpcomingItems(maxRows: Int? = nil) -> [NSMenuItem] {
             DayEventMenuItems.visibleUpcomingItems(upcomingGroups, maxRows: maxRows)
+        }
+
+        func predictedHeight(
+            limit: Int,
+            maxUpcomingRows: Int? = nil,
+            includeUpcomingSection: Bool = true,
+            metrics: MenuHeightMetrics
+        ) -> CGFloat {
+            let shownCount = rowsAreEvents ? min(max(limit, 0), rows.count) : rows.count
+            var height = metrics.height(of: leading)
+            height += rows.prefix(shownCount).reduce(0) { $0 + metrics.height(of: $1) }
+            let hasTrailing = (rowsAreEvents && shownCount < rows.count) || beyondCap > 0
+            if hasTrailing {
+                height += metrics.standardItemHeight
+            }
+            guard includeUpcomingSection, let upcomingDisclosure, upcomingSeparator != nil else {
+                return height
+            }
+            if isUpcomingExpanded {
+                let rowLimit = maxUpcomingRows ?? totalUpcomingGroupRows
+                if rowLimit > 0 {
+                    height += metrics.separatorHeight
+                    height += metrics.height(of: upcomingDisclosure)
+                    height += DayEventMenuItems.visibleUpcomingHeight(upcomingGroups, maxRows: rowLimit, metrics: metrics)
+                }
+            } else {
+                height += metrics.separatorHeight
+                height += metrics.height(of: upcomingDisclosure)
+            }
+            return height
         }
 
         func items(
@@ -289,20 +321,38 @@ enum DayEventMenuItems {
             return item
         }
 
-        /// Every past row is built once; the most recent `limit` stay inline, below a lazy
-        /// "N more earlier events" submenu holding the rest.
+        /// Only visible inline rows instantiate `EventMenuItemView`; height probing uses deterministic
+        /// 40/54 pt row heights and never allocates throwaway `LazySubmenu` / `NSMenu` objects.
         func earlierRows(_ pastEvents: [CalendarEvent], target: AnyObject?) -> DisclosureRows {
-            let rows = pastEvents.map { inlineEventItem($0, on: selection.day, isUpcoming: false, target: target) }
-            return DisclosureRows(count: rows.count) { [weak target] limit in
-                let split = DayAgendaLogic.earlierRows(pastEvents, inlineLimit: limit)
-                let inline = Array(rows.suffix(split.inline.count))
-                guard !split.overflow.isEmpty else { return inline }
-                let title = DayAgendaLogic.moreEarlierLabel(count: split.overflow.count)
-                let overflow = LazySubmenu.item(title: title) { [weak target] in
-                    split.overflow.map { submenuEventItem($0, on: selection.day, target: target) }
+            let rowHeights = pastEvents.map { EventMenuItemView.rowHeight(hasLocation: $0.location?.isEmpty == false) }
+            var cachedRows: [Int: NSMenuItem] = [:]
+            return DisclosureRows(
+                count: pastEvents.count,
+                measure: { limit, metrics in
+                    let inlineCount = min(max(limit, 0), pastEvents.count)
+                    let inlineHeight = rowHeights.suffix(inlineCount).reduce(0, +)
+                    let overflowHeight = inlineCount < pastEvents.count ? metrics.standardItemHeight : 0
+                    return inlineHeight + overflowHeight
+                },
+                items: { [weak target] limit in
+                    let split = DayAgendaLogic.earlierRows(pastEvents, inlineLimit: limit)
+                    let startIndex = pastEvents.count - split.inline.count
+                    let inline = (startIndex..<pastEvents.count).map { index in
+                        if let existing = cachedRows[index] {
+                            return existing
+                        }
+                        let built = inlineEventItem(pastEvents[index], on: selection.day, isUpcoming: false, target: target)
+                        cachedRows[index] = built
+                        return built
+                    }
+                    guard !split.overflow.isEmpty else { return inline }
+                    let title = DayAgendaLogic.moreEarlierLabel(count: split.overflow.count)
+                    let overflow = LazySubmenu.item(title: title) { [weak target] in
+                        split.overflow.map { submenuEventItem($0, on: selection.day, target: target) }
+                    }
+                    return [overflow] + inline
                 }
-                return [overflow] + inline
-            }
+            )
         }
 
         let headerParts = DayAgendaLogic.dayHeaderParts(
@@ -371,9 +421,16 @@ enum DayEventMenuItems {
                 guard let item else { return }
                 onToggleUpcoming?(item, isExpanded) {
                     let groups = buildUpcomingGroups(target: target)
-                    return DisclosureRows(count: groups.reduce(0) { $0 + $1.rows.count }) { limit in
-                        visibleUpcomingItems(groups, maxRows: limit)
-                    }
+                    let count = groups.reduce(0) { $0 + $1.rows.count }
+                    return DisclosureRows(
+                        count: count,
+                        measure: { limit, metrics in
+                            visibleUpcomingHeight(groups, maxRows: limit, metrics: metrics)
+                        },
+                        items: { limit in
+                            visibleUpcomingItems(groups, maxRows: limit)
+                        }
+                    )
                 }
             }
             upcomingDisclosure = item
@@ -395,6 +452,7 @@ enum DayEventMenuItems {
                 }
                 return state.beyondCap > 0 ? [calendarLinkItem(target: target, topLevel: true)] : []
             },
+            beyondCap: state.beyondCap,
             earlierDisclosure: earlierDisclosure,
             isEarlierExpanded: isEarlierExpanded && !earlierDisclosure.isEmpty,
             earlierRows: makeEarlierRows,
@@ -404,19 +462,37 @@ enum DayEventMenuItems {
             upcomingGroups: upcomingGroups
         )
     }
+}
 
-    /// The most event rows that fit, from `start` down: `fits(limit)` measures the menu with that many
-    /// rows (and the overflow item already in it). At least zero.
-    static func fittingLimit(start: Int, fits: (Int) -> Bool) -> Int {
-        var limit = max(start, 0)
-        while limit > 0, !fits(limit) { limit -= 1 }
-        return limit
+/// A submenu whose items are built when it's about to open, so a day with a
+/// hundred events doesn't build items nobody looks at. The item keeps it
+/// (as its `representedObject`), since a menu's delegate is weak.
+final class LazySubmenu: NSObject, NSMenuDelegate {
+    private let build: () -> [NSMenuItem]
+
+    private init(build: @escaping () -> [NSMenuItem]) {
+        self.build = build
     }
 
-    /// "Today Friday 20 November", or just the date beyond tomorrow, with
-    /// the year when it isn't this year. `locale` is for tests; nil uses the
-    /// shared formatter.
-    static func headerTitle(for selection: DaySelection, locale: Locale? = nil) -> String {
-        DayAgendaLogic.headerTitle(for: selection, locale: locale)
+    static func item(title: String, build: @escaping () -> [NSMenuItem]) -> NSMenuItem {
+        let lazy = LazySubmenu(build: build)
+        let submenu = NSMenu()
+        submenu.autoenablesItems = false
+        submenu.delegate = lazy
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.submenu = submenu
+        item.representedObject = lazy
+        return item
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu.items.isEmpty else { return }
+        menu.items = build()
+    }
+
+    /// Submenus get their own glass, with the same corner as the menu.
+    func menuWillOpen(_ menu: NSMenu) {
+        MenuGlassCorner.apply()
+        MenuGrayHighlight.apply(to: menu)
     }
 }

@@ -13,26 +13,26 @@ macOS has no read-only Calendar permission; EventKit requires Full Access to rea
 - No network, location, contacts, Accessibility, Input Monitoring, or screen-recording entitlements. The optional global shortcut (off by default) uses public Carbon `InstallEventHandler` and `RegisterEventHotKey` APIs (`GlobalHotKey`) inside the sandbox without reading other apps' keystrokes.
 - Release builds set `CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO` so debug entitlements like `get-task-allow` never ship.
 
-## Screen-Lock Cache Clearing
+## Screen-Lock & Memory Cache Clearing
 
-Mencal clears its in-memory event cache on screen lock (`com.apple.screenIsLocked`) and under memory pressure (`DispatchSourceMemoryPressure`), so private event titles, times, and locations are not retained while locked.
+`CalendarStore` (`Mencal/System/CalendarStore.swift`) clears in-memory caches on screen lock (`com.apple.screenIsLocked`), console switch (`NSWorkspace.sessionDidResignActiveNotification`), and memory pressure (`DispatchSourceMemoryPressure`), and verifies `CGSessionCopyCurrentDictionary()` before unlocking. `StatusItemController`, `CalendarMenuView`, and `MenuBarSettings` cancel active loads, dismiss open menus, and clear cached snapshots on lock so private event text is not retained while locked.
 
-## Untrusted `.ics` & Calendar Feed Handling
+## Untrusted Calendar Feed Handling
 
-- **Plain-text single-line sanitization:** Calendar/account names, titles, and locations are flattened to one line, stripped of bidirectional embeddings, overrides, and isolates and of invisible formatting characters (keeping only a zero-width joiner or non-joiner directly after a visible character, for emoji sequences and Persian or Indic text, and single direction marks), and capped at `200` Unicode scalars (`DisplayText`) before storage, then rendered as plain text.
+- **Plain-text single-line sanitization:** Calendar/account names, titles, and locations are flattened to one line, stripped of bidirectional embeddings, overrides, and isolates and of invisible formatting characters (keeping only valid ZWJ/ZWNJ, non-stacked direction marks, and flag tags), and capped at `200` Unicode scalars (`DisplayText`) before storage, then rendered as plain text.
 - **Volume caps:** Per-day kept occurrences are capped at 100 all-day and 100 timed events (`EventLayout`).
-- **Meeting links:** `MeetingLink` (`Mencal/Model/MeetingLink.swift`) validates scheme (`https`, `zoommtg`, `facetime`, `facetime-audio`) and host allowlists for `https` and `zoommtg` (matched on the IDNA ASCII host, which must be letters, digits, and hyphens only, so percent-escaped delimiters are rejected)—rejecting userinfo spoofing, non-standard ports, and unsafe scalars, bounded to `16,384` scanned scalars—before showing a **Join** button. `facetime` and `facetime-audio` links must name a single phone number (7–15 digits) or email address, with no path, query, or fragment. `zoommtg` query parameters are passed to the Zoom app as-is.
-- **Deep links:** `ical://ekevent/` and `calshow:` links are sent only to `/System/Applications/Calendar.app` (only when `com.apple.iCal` resolves to exactly `/System/Applications/Calendar.app` on the Signed System Volume, with event IDs percent-encoded to RFC 3986 unreserved characters); third-party calendar apps are opened without passing event data.
+- **Meeting links:** `MeetingLink` (`Mencal/Model/MeetingLink.swift`) validates scheme (`https`, `zoommtg`, `facetime`, `facetime-audio`) and host allowlists for `https` and `zoommtg` (matched on the IDNA ASCII host, which must be letters, digits, and hyphens only, so percent-escaped delimiters are rejected)—rejecting userinfo spoofing, non-standard ports, unsafe scalars, dot-segment path traversals on `facetime.apple.com`, and non-join `zoommtg` actions, bounded to `16,384` scanned scalars—before showing a **Join** button. `facetime` and `facetime-audio` links must name a single phone number (7–15 digits) or email address, with no path, query, or fragment.
+- **SSV-pinned system targets & deep links:** `ical://ekevent/` and `calshow:` links open only `/System/Applications/Calendar.app` on the Signed System Volume (`isProtectedResolvedSystemAppURL`), with event IDs percent-encoded to RFC 3986 unreserved characters. FaceTime URLs route to SSV-pinned `/System/Applications/FaceTime.app`, Privacy settings deep-links route to SSV-pinned `/System/Applications/System Settings.app`, and `zoommtg://` links route to `us.zoom.xos`. Third-party calendar apps are opened without passing event data.
 
 ## Private AppKit Hooks (Guarded, macOS 27 Only)
 
-Three guarded, non-swizzled macOS 27 (`27...27`) hooks style and position `NSMenu` like Apple's menu bar panels (with fallback to standard AppKit behavior on any mismatch; distributed directly rather than via the Mac App Store):
+Three guarded, non-swizzled macOS 27 (`27...27`) hooks live in `Mencal/System/MenuAppearanceTweaks.swift` to style and position `NSMenu` like Apple's menu bar panels (with fallback to standard AppKit behavior on any mismatch; distributed directly rather than via the Mac App Store):
 
 - **`MenuGlassCorner`:** Sets `cornerRadius` from `12` to `16` pt on `AppKit._NSGlassEffectWindow`'s `NSGlassEffectView` only when `!isVisible && hasParent`.
 - **`MenuGrayHighlight`:** Checks `NSMenu._cocoaImplIfExists` and `NSContextMenuImpl.presentationOptions` / `setPresentationOptions:` type encodings via `ObjCSignature` before setting bit `2` (`unemphasizedHighlight`).
 - **`MenuCornerAlignment`:** Checks `NSMenu._cocoaImplIfExists`, that the impl is `NSContextMenuImpl` before reading its `presentationContext` (type encoding checked via `ObjCSignature`), and that the context is `NSMenuContext` with the traced `setPositioningRect:` type encoding, before calling the `setPositioningRect:` implementation directly to write a button-local `positioningRect` (or `.zero` when the menu fits natively).
-- See [Kill switches](docs/architecture.md#kill-switches) to disable any hook via launch argument or sandbox container defaults.
+- See [Kill Switches](docs/architecture.md#kill-switches) to disable any hook via launch argument or defaults.
 
 ## Reporting a Vulnerability
 
-Do not report security vulnerabilities in public issues or pull requests. Report privately via GitHub Security Advisories with a description and impact, minimal reproduction steps (using synthetic `.ics` data where applicable), and your macOS version and build configuration.
+Do not report security vulnerabilities in public issues or pull requests. Report privately via GitHub Security Advisories with a description and impact, minimal reproduction steps (using synthetic event data where applicable), and your macOS version and build configuration.

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ServiceManagement
 import Testing
 @testable import Mencal
 
@@ -9,14 +10,17 @@ import Testing
 @Suite(.serialized) struct GeneralSettingsTests {
     @Test func thePaneBuilds() {
         withTestDefaults { defaults in
-            #expect(SettingsPaneHost.host(GeneralSettings(), defaults: defaults).fittingSize.width > 0)
+            #expect(SettingsPaneHost.host(GeneralSettings(loginItemStatus: { .notRegistered }), defaults: defaults).fittingSize.width > 0)
         }
     }
 
     @Test(arguments: [false, true])
     func openAtLoginCanBeSwitchedOnOnlyWhenOffered(canOffer: Bool) throws {
         try withTestDefaults { defaults in
-            let pane = SettingsPaneHost.host(GeneralSettings(defaults: defaults, canOfferOpenAtLogin: canOffer), defaults: defaults)
+            let pane = SettingsPaneHost.host(
+                GeneralSettings(defaults: defaults, canOfferOpenAtLogin: canOffer, loginItemStatus: { .notRegistered }),
+                defaults: defaults
+            )
             // Nothing here clicks it: offering it is enough to tell.
             let openAtLogin = try #require(SettingsPaneHost.switches(in: pane).first)
             #expect(openAtLogin.state == .off)
@@ -30,7 +34,7 @@ import Testing
             custom.save(to: defaults)
             let hotKey = GlobalHotKey(register: { _, _ in true })
             let size = SettingsPaneHost.host(
-                GeneralSettings(defaults: defaults),
+                GeneralSettings(defaults: defaults, loginItemStatus: { .notRegistered }),
                 defaults: defaults,
                 hotKey: hotKey
             ).fittingSize
@@ -48,7 +52,7 @@ import Testing
             #expect(!hotKey.apply(custom))
             #expect(hotKey.registrationFailed)
             let size = SettingsPaneHost.host(
-                GeneralSettings(defaults: defaults),
+                GeneralSettings(defaults: defaults, loginItemStatus: { .notRegistered }),
                 defaults: defaults,
                 hotKey: hotKey
             ).fittingSize
@@ -116,5 +120,12 @@ import Testing
             GeneralSettings.recordedPreference(forKeyCode: 8, modifiers: [.command, .option, .shift])
                 == .record(HotKeyPreference(isEnabled: true, keyCode: 8, modifiers: [.command, .option, .shift]))
         )
+        for reservedKey: UInt16 in [4, 12, 13, 43, 46] {
+            #expect(GeneralSettings.recordedPreference(forKeyCode: reservedKey, modifiers: [.command]) == .invalid)
+            #expect(
+                GeneralSettings.recordedPreference(forKeyCode: reservedKey, modifiers: [.command, .shift])
+                    == .record(HotKeyPreference(isEnabled: true, keyCode: reservedKey, modifiers: [.command, .shift]))
+            )
+        }
     }
 }

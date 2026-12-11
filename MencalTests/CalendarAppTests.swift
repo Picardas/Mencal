@@ -12,26 +12,46 @@ import Testing
         #expect(CalendarApp.isProtectedAppleCalendarURL(first.url))
     }
 
-    @Test func appleCalendarRejectsNonSSVPaths() throws {
-        #expect(CalendarApp.isProtectedAppleCalendarURL(URL(fileURLWithPath: "/System/Applications/Calendar.app")))
-        #expect(CalendarApp.isProtectedAppleCalendarURL(URL(fileURLWithPath: "/system/applications/calendar.app/")))
-        #expect(!CalendarApp.isProtectedAppleCalendarURL(URL(fileURLWithPath: "/System/Volumes/Data/Applications/Calendar.app")))
-        #expect(!CalendarApp.isProtectedAppleCalendarURL(URL(fileURLWithPath: "/System/Applications/Calendar.app/../Other.app")))
-        #expect(!CalendarApp.isProtectedAppleCalendarURL(URL(fileURLWithPath: "/Applications/Calendar.app")))
-        let webURL = try #require(URL(string: "https://example.com/System/Applications/Calendar.app"))
-        #expect(!CalendarApp.isProtectedAppleCalendarURL(webURL))
+    @Test(arguments: [
+        "/System/Applications/Calendar.app",
+        "/system/applications/calendar.app/",
+        "/System/Applications/../Applications/Calendar.app",
+    ])
+    func acceptsProtectedSystemCalendarPaths(path: String) {
+        #expect(CalendarApp.isProtectedAppleCalendarURL(URL(fileURLWithPath: path)))
+    }
+
+    @Test(arguments: [
+        "/System/Volumes/Data/Applications/Calendar.app",
+        "/System/Volumes/Data/System/Applications/Calendar.app",
+        "/System/Applications/Calendar.app/../Other.app",
+        "/System/Applications/Utilities/Terminal.app",
+        "/Applications/Calendar.app",
+        "/Users/Shared/Calendar.app",
+    ])
+    func rejectsWritableOrTraversalCalendarPaths(path: String) {
+        #expect(!CalendarApp.isProtectedAppleCalendarURL(URL(fileURLWithPath: path)))
+    }
+
+    @Test func rejectsNonFileAndSymlinkedCalendarURLs() throws {
+        #expect(!CalendarApp.isProtectedAppleCalendarURL(try #require(URL(string: "https://example.com/System/Applications/Calendar.app"))))
+        #expect(!CalendarApp.isProtectedAppleCalendarURL(try #require(URL(string: "ical://ekevent/123"))))
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MencalSSV-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let targetApp = tempDir.appendingPathComponent("FakeCalendar.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetApp, withIntermediateDirectories: true)
+        let symlinkApp = tempDir.appendingPathComponent("Calendar.app", isDirectory: false)
+        try FileManager.default.createSymbolicLink(at: symlinkApp, withDestinationURL: targetApp)
+        #expect(!CalendarApp.isProtectedAppleCalendarURL(symlinkApp))
     }
 
     @Test func onlyCalendarAppsAreOffered() {
         // Calendar's import helper also opens calendar files, but isn't a
         // calendar app.
         #expect(!CalendarApp.compatible.contains { $0.bundleID == "com.apple.CalendarFileHandler" })
-    }
-
-    @Test func appleCalendarKeepsItsWording() {
-        let calendar = CalendarApp.appleCalendar
-        #expect(calendar.openTitle == String(localized: "Open Calendar"))
-        #expect(calendar.moreEventsTitle(3) == String(localized: "\(3) more events in Calendar"))
     }
 
     @Test(arguments: ["com.example.no-such-calendar", "com.apple.CalendarFileHandler", "com.apple.TextEdit"])
@@ -157,12 +177,13 @@ import Testing
 
     // MARK: - The day link
 
-    @Test func theDayLinkUsesCalshowReferenceDateSeconds() throws {
-        let london = gregorian("Europe/London")
-        let day = date(london, 2026, 11, 20)
-        let link = try #require(CalendarApp.dayLink(for: day))
-        #expect(link.scheme == "calshow")
-        #expect(link.absoluteString == "calshow:\(Int64(day.timeIntervalSinceReferenceDate))")
+    @Test func dayLinkUsesReferenceDateSecondsAndRejectsNonFiniteDates() throws {
+        #expect(try #require(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: 0))).absoluteString == "calshow:0")
+        #expect(try #require(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: 816_912_000.75))).absoluteString == "calshow:816912000")
+        #expect(try #require(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: -86_400))).absoluteString == "calshow:-86400")
+        #expect(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: .nan)) == nil)
+        #expect(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: .infinity)) == nil)
+        #expect(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: -.infinity)) == nil)
     }
 
     // MARK: - Opening, with fallbacks

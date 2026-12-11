@@ -4,7 +4,7 @@ import Testing
 @testable import Mencal
 
 @Suite struct CalendarEventTests {
-    private let calendar = ICSFixture.calendar
+    private let calendar = gregorian("Europe/London")
     private let blue = CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1)
 
     private func record(
@@ -33,44 +33,29 @@ import Testing
         #expect(shown(record(isDeclined: true)) == nil)
     }
 
-    @Test func invitationsDeclinedBySomeoneElseStay() throws {
-        let fixture = try ICSFixture(text: """
-            BEGIN:VCALENDAR\r
-            VERSION:2.0\r
-            X-WR-CALNAME:Test\r
-            X-APPLE-CALENDAR-COLOR:#1BADF8\r
-            BEGIN:VEVENT\r
-            UID:declined-by-someone-else\r
-            SUMMARY:Planning\r
-            DTSTART:20261120T090000\r
-            DTEND:20261120T100000\r
-            ORGANIZER;CN=Organiser:mailto:organiser@example.com\r
-            ATTENDEE;CN=Someone;PARTSTAT=DECLINED:mailto:someone@example.com\r
-            ATTENDEE;CN=You;PARTSTAT=ACCEPTED:mailto:\(ICSFixture.userAddress)\r
-            END:VEVENT\r
-            END:VCALENDAR\r
-
-            """)
-        #expect(fixture.events.map(\.title) == ["Planning"])
+    @Test func invitationsDeclinedBySomeoneElseStay() {
+        let participation = EventRecord.currentUserParticipation([
+            Attendee(isCurrentUser: false, response: .declined),
+            Attendee(isCurrentUser: true, response: .accepted),
+        ])
+        #expect(!participation.isDeclined)
+        #expect(participation.status == .accepted)
+        let kept = shown(EventRecord(
+            calendarItemIdentifier: "id", title: "Planning", location: nil,
+            start: date(calendar, 2026, 11, 20, 9), end: date(calendar, 2026, 11, 20, 10),
+            isAllDay: false, isCanceled: false, isDeclinedByCurrentUser: participation.isDeclined
+        ))
+        #expect(kept?.title == "Planning")
     }
 
-    @Test func otherEventsStay() {
+    @Test func otherEventsStayAndCanceledOrDeclinedAreFilteredFromList() {
         let event = shown(record())
         #expect(event?.title == "Meeting")
         #expect(event?.calendarID == "work")
         #expect(event?.calendarTitle == "Work")
-    }
-
-    @Test(.needsCommittedFixtures) func canceledEventsAndDeclinedInvitationsAreHiddenInTheTestCalendars() throws {
-        let fixture = try ICSFixture.committed("05")
-        let hidden = fixture.records.filter { $0.isCanceled || $0.isDeclinedByCurrentUser }
-        // 05 has one of each.
-        #expect(hidden.filter(\.isCanceled).count == 1)
-        #expect(hidden.filter(\.isDeclinedByCurrentUser).count == 1)
-        let events = fixture.events
-        #expect(events.count == fixture.records.count - 2)
-        let hiddenTitles = Set(hidden.compactMap(\.title))
-        #expect(!events.contains { hiddenTitles.contains($0.title) })
+        let kept = [record(title: "Kept"), record(title: "Canceled", isCanceled: true), record(title: "Declined", isDeclined: true)]
+            .compactMap(shown)
+        #expect(kept.map(\.title) == ["Kept"])
     }
 
     // MARK: - Text and times

@@ -264,4 +264,35 @@ import Testing
         await Task.yield()
         #expect(sleeper.waits[0].isCancelled)
     }
+
+    @Test(arguments: [
+        (MenuBarDisplayMode.date, true, false, false, false, false),
+        (MenuBarDisplayMode.date, true, true, false, false, true),
+        (MenuBarDisplayMode.iconOnly, true, false, false, false, false),
+        (MenuBarDisplayMode.iconOnly, true, true, false, false, true),
+        (MenuBarDisplayMode.nextEvent, false, false, false, false, false),
+        (MenuBarDisplayMode.nextEvent, false, true, false, false, true),
+        (MenuBarDisplayMode.nextEvent, true, false, false, false, true),
+        (MenuBarDisplayMode.nextEvent, true, true, true, false, false),
+        (MenuBarDisplayMode.nextEvent, true, false, false, true, false),
+        (MenuBarDisplayMode.date, true, true, false, true, false),
+    ])
+    func minuteTicksFollowDisplayModeNextEventTrackingLockAndSleep(
+        displayMode: MenuBarDisplayMode,
+        hasNextEvent: Bool,
+        isMenuTracking: Bool,
+        isScreenLocked: Bool,
+        isAsleep: Bool,
+        expected: Bool
+    ) {
+        #expect(
+            MenuBarTickPolicy.shouldTickMinutes(
+                displayMode: displayMode,
+                hasNextEvent: hasNextEvent,
+                isMenuTracking: isMenuTracking,
+                isScreenLocked: isScreenLocked,
+                isAsleep: isAsleep
+            ) == expected
+        )
+    }
 }
