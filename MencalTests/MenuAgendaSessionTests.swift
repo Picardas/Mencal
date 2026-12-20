@@ -509,4 +509,76 @@ import Testing
         #expect(buildCount == 2)
         #expect(session.expandedDisclosureItems[ObjectIdentifier(disclosure)]?.count == 4)
     }
+
+    @Test func toggleDisclosureSwitchesBetweenNativeAndScrollableUpcomingRowsAndTracksHighlight() throws {
+        let header1 = upcomingHeaderItem(title: "Tomorrow 21 Nov", isFirst: true)
+        let r1 = upcomingRowItem(title: "D1 R1", dayOffset: 1)
+        let r2 = upcomingRowItem(title: "D1 R2", dayOffset: 1)
+        let header2 = upcomingHeaderItem(title: "Sunday 22 Nov", isFirst: false)
+        let r3 = upcomingRowItem(title: "D2 R1", dayOffset: 2)
+        let r4 = upcomingRowItem(title: "D2 R2", dayOffset: 2)
+        let nativeItems = [header1, r1, r2, header2, r3, r4]
+
+        func makeScrollableDisclosure() -> DayEventMenuItems.DisclosureRows {
+            DayEventMenuItems.DisclosureRows(
+                count: 4,
+                measure: { limit, _ in
+                    let map = [0: 0, 1: 48, 2: 76, 3: 128, 4: 156]
+                    return CGFloat(map[min(max(limit, 0), 4)] ?? 156)
+                },
+                scrollableItems: { maxHeight, _ in
+                    guard maxHeight >= 48 else { return nil }
+                    let g1 = (
+                        header: upcomingHeaderItem(title: "Tomorrow 21 Nov", isFirst: true).view as! UpcomingDayHeaderView,
+                        rows: [upcomingRowItem(title: "D1 R1", dayOffset: 1).view as! UpcomingEventMenuItemView,
+                               upcomingRowItem(title: "D1 R2", dayOffset: 1).view as! UpcomingEventMenuItemView]
+                    )
+                    let g2 = (
+                        header: upcomingHeaderItem(title: "Sunday 22 Nov", isFirst: false).view as! UpcomingDayHeaderView,
+                        rows: [upcomingRowItem(title: "D2 R1", dayOffset: 2).view as! UpcomingEventMenuItemView,
+                               upcomingRowItem(title: "D2 R2", dayOffset: 2).view as! UpcomingEventMenuItemView]
+                    )
+                    let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+                    item.view = UpcomingScrollMenuItemView(groups: [g1, g2], width: 294, viewportHeight: maxHeight, minViewportHeight: 48)
+                    return [item]
+                },
+                items: { limit in Array(nativeItems.prefix(limit == 4 ? 6 : 0)) }
+            )
+        }
+
+        let upcoming = NSMenuItem(title: "Upcoming", action: nil, keyEquivalent: "")
+        let (menu, _, footer, session) = makeMenu(with: [upcoming])
+        let metrics = MenuHeightMetrics.measure()
+        let baseHeight = menu.size.height
+
+        // Tight (< 48 pt) refuses expansion.
+        #expect(!session.toggleDisclosure(after: upcoming, in: menu, isExpanded: true, maxHeight: baseHeight + 30, metrics: metrics, rows: makeScrollableDisclosure))
+        #expect(session.expandedDisclosureItems.isEmpty)
+
+        // Medium (90 pt) expands as UpcomingScrollMenuItemView within maxHeight.
+        #expect(session.toggleDisclosure(after: upcoming, in: menu, isExpanded: true, maxHeight: baseHeight + 90, metrics: metrics, rows: makeScrollableDisclosure))
+        let scrollItem = try #require(session.expandedDisclosureItems[ObjectIdentifier(upcoming)]?.first)
+        let scroller = try #require(scrollItem.view as? UpcomingScrollMenuItemView)
+        #expect(menu.size.height <= baseHeight + 90 && scroller.rowViews.count == 4 && menu.items.last === footer)
+
+        // Highlight entry by down-arrow (125) selects first row, up-arrow (126) selects last, nil leaves unselected, leaving clears.
+        session.updateHighlight(to: scrollItem, triggerKeyCode: 125)
+        #expect(session.highlightedScrollView === scroller && scroller.selectedIndex == 0)
+        session.updateHighlight(to: nil)
+        #expect(session.highlightedScrollView == nil && scroller.selectedIndex == nil)
+        session.updateHighlight(to: scrollItem, triggerKeyCode: 126)
+        #expect(scroller.selectedIndex == 3)
+        session.updateHighlight(to: nil)
+        session.updateHighlight(to: scrollItem, triggerKeyCode: nil)
+        #expect(session.highlightedScrollView === scroller && scroller.selectedIndex == nil)
+
+        // Collapse removes scroll item cleanly without setting isHidden and clears highlightedScrollView.
+        #expect(session.toggleDisclosure(after: upcoming, in: menu, isExpanded: false, maxHeight: baseHeight + 90, metrics: metrics, rows: makeScrollableDisclosure))
+        #expect(scrollItem.menu == nil && !scrollItem.isHidden && session.highlightedScrollView == nil)
+
+        // Re-expanding with ample room switches back to native individual items.
+        #expect(session.toggleDisclosure(after: upcoming, in: menu, isExpanded: true, maxHeight: baseHeight + 220, metrics: metrics, rows: makeScrollableDisclosure))
+        #expect(session.expandedDisclosureItems[ObjectIdentifier(upcoming)]?.count == 6)
+        #expect(!menu.items.contains { $0.view is UpcomingScrollMenuItemView })
+    }
 }

@@ -245,4 +245,51 @@ import Testing
             isRightToLeft: false
         ) == .sendToCalendar(.returnKey))
     }
+
+    @Test func scrollContainerRoutesVerticalArrowsAndReturnAndPreservesModifiersAndHorizontalKeys() {
+        for (keyCode, chars, expected) in [
+            (UInt16(125), nil as String?, MenuKeyRouting.Decision.stepScroll(1)),
+            (UInt16(126), nil, .stepScroll(-1)),
+            (UInt16(36), "\r", .openEvent),
+            (UInt16(76), "\u{03}", .openEvent),
+            (UInt16(49), " ", .passToMenu),
+            (UInt16(53), "\u{1b}", .passToMenu),
+        ] {
+            #expect(MenuKeyRouting.decide(
+                keyCode: keyCode,
+                characters: chars,
+                hasCommand: false,
+                hasControl: false,
+                hasOption: false,
+                highlighted: .scrollContainer,
+                calendarKeyboardEnabled: false,
+                zoom: .month,
+                isRightToLeft: false
+            ) == expected)
+        }
+
+        // Modifiers prevent custom scroll/open actions.
+        #expect(MenuKeyRouting.decide(
+            keyCode: 125, characters: nil, hasCommand: true, hasControl: false, hasOption: false,
+            highlighted: .scrollContainer, calendarKeyboardEnabled: true, zoom: .month, isRightToLeft: false
+        ) == .passToMenu)
+        #expect(MenuKeyRouting.decide(
+            keyCode: 36, characters: "\r", hasCommand: false, hasControl: false, hasOption: true,
+            highlighted: .scrollContainer, calendarKeyboardEnabled: true, zoom: .month, isRightToLeft: false
+        ) == .passToMenu)
+
+        // Left/right/"t" still route to the calendar when calendar keyboard navigation is enabled.
+        #expect(MenuKeyRouting.decide(
+            keyCode: 123, characters: nil, hasCommand: false, hasControl: false, hasOption: false,
+            highlighted: .scrollContainer, calendarKeyboardEnabled: true, zoom: .month, isRightToLeft: false
+        ) == .sendToCalendar(.leftArrow))
+        #expect(MenuKeyRouting.decide(
+            keyCode: 124, characters: nil, hasCommand: false, hasControl: false, hasOption: false,
+            highlighted: .scrollContainer, calendarKeyboardEnabled: true, zoom: .month, isRightToLeft: false
+        ) == .sendToCalendar(.rightArrow))
+        #expect(MenuKeyRouting.decide(
+            keyCode: 17, characters: "t", hasCommand: false, hasControl: false, hasOption: false,
+            highlighted: .scrollContainer, calendarKeyboardEnabled: true, zoom: .month, isRightToLeft: false
+        ) == .sendToCalendar(.character("t")))
+    }
 }

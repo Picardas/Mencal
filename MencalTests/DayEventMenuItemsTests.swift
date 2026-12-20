@@ -12,6 +12,11 @@ import Testing
         @objc func open(_ sender: Any?) {}
     }
 
+    private nonisolated final class HighlightedMenuItem: NSMenuItem {
+        var forceHighlighted = false
+        override var isHighlighted: Bool { forceHighlighted }
+    }
+
     private func makeEvent(
         _ id: String = UUID().uuidString,
         title: String = "Meeting",
@@ -174,9 +179,17 @@ import Testing
 
         // Empty leading group skips orphan header and assigns firstHeight (20 pt) to first non-empty group.
         let mixed = try #require(parts([], now: now, upcomingDays: [upcomingGroup(1, title: "Empty", events: []), groups[1]]))
-        #expect(mixed.upcomingGroups.count == 1 && mixed.upcomingGroups[0].header.view?.frame.height == 20)
+        let mixedHeaders = mixed.visibleUpcomingItems().filter { $0.view is UpcomingDayHeaderView }
+        #expect(mixedHeaders.count == 1 && mixedHeaders[0].view?.frame.height == 20)
         let allEmpty = try #require(parts([], now: now, upcomingDays: [upcomingGroup(1, title: "Empty", events: [])]))
         #expect(allEmpty.upcomingSeparator == nil && allEmpty.upcomingDisclosure == nil)
+
+        // Scrollable builder enforces minViewportHeight and includes every event across groups.
+        let metrics = MenuHeightMetrics.measure()
+        #expect(rows.scrollableItems?(40, metrics) == nil)
+        let scrolled = try #require(rows.scrollableItems?(90, metrics))
+        let scrollView = try #require(scrolled.first?.view as? UpcomingScrollMenuItemView)
+        #expect(scrollView.viewportHeight == 90 && scrollView.rowViews.count == 4 && scrollView.headerViews.count == 2)
 
         // Multi-day event counts once in Upcoming header.
         let today = date(calendar, 2026, 11, 20)
@@ -186,6 +199,146 @@ import Testing
         let multiGroups = AgendaRange.upcomingGroups(mode: .upcomingWeek, selectedDay: today, today: today, selectedUpcomingCount: 0, eventsByDay: grouped, calendar: calendar)
         let multiMenu = items([], now: now, isUpcomingExpanded: false, upcomingDays: multiGroups)
         #expect((multiMenu.last?.view as? MenuDisclosureItemView)?.accessibilityLabel() == String(localized: "Upcoming") + DayAgendaLogic.upcomingDetail(count: 2))
+    }
+
+    @Test func upcomingScrollViewBoundsSelectionHoverClicksAndBeyondCap() throws {
+        func send(_ type: NSEvent.EventType, at point: CGPoint, in view: NSView, window: NSWindow) throws {
+            let ev = try #require(NSEvent.mouseEvent(
+                with: type, location: view.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
+            ))
+            switch type {
+            case .leftMouseDown: view.mouseDown(with: ev)
+            case .leftMouseDragged: view.mouseDragged(with: ev)
+            case .leftMouseUp: view.mouseUp(with: ev)
+            default: break
+            }
+        }
+
+        let now = date(calendar, 2026, 11, 20, 12)
+        let groups = [
+            upcomingGroup(1, title: "Tomorrow", events: [makeEvent(title: "Sat 1", hour: 9, dayOffset: 1), makeEvent(title: "Sat 2", hour: 11, dayOffset: 1)]),
+            upcomingGroup(2, title: "Sunday", events: [makeEvent(title: "Sun 1", hour: 9, dayOffset: 2), makeEvent(title: "Sun 2", hour: 11, dayOffset: 2)]),
+        ]
+        var opened: [CalendarEvent] = []
+        let metrics = MenuHeightMetrics.measure()
+        let built = try #require(parts([], now: now, isUpcomingExpanded: true, upcomingDays: groups, onOpenEvent: { opened.append($0) }))
+        let scrollItem = try #require(built.scrollableUpcomingItems(maxBodyHeight: 84, metrics: metrics)?.first)
+        let scroller = try #require(scrollItem.view as? UpcomingScrollMenuItemView)
+        #expect(scroller.contentHeight == 156)
+
+        // Nested rows must NOT inherit enclosingMenuItem?.isHighlighted from the scroll container item.
+        let highlightedItem = HighlightedMenuItem(title: "", action: nil, keyEquivalent: "")
+        highlightedItem.view = scroller
+        let scrollMenu = NSMenu()
+        scrollMenu.addItem(highlightedItem)
+        #expect(scroller.rowViews.allSatisfy { !$0.showsHighlight })
+        #expect(scroller.rowViews.allSatisfy { $0.enclosingMenuItem === highlightedItem })
+        highlightedItem.forceHighlighted = true
+        #expect(scroller.rowViews.allSatisfy { !$0.showsHighlight })
+        highlightedItem.forceHighlighted = false
+        scrollMenu.removeItem(highlightedItem)
+        highlightedItem.view = nil
+        scrollItem.view = scroller
+
+        // Scroll bounds and edge rules at top, middle, bottom, and after setViewportHeight.
+        #expect(!scroller.canScrollUp && scroller.canScrollDown)
+        #expect(scroller.topEdgeRuleHidden && !scroller.bottomEdgeRuleHidden)
+        scroller.scrollToOffsetY(20)
+        #expect(scroller.canScrollUp && scroller.canScrollDown)
+        #expect(!scroller.topEdgeRuleHidden && !scroller.bottomEdgeRuleHidden)
+        scroller.scrollToOffsetY(999)
+        #expect(scroller.canScrollUp && !scroller.canScrollDown)
+        #expect(!scroller.topEdgeRuleHidden && scroller.bottomEdgeRuleHidden)
+        scroller.setViewportHeight(200)
+        #expect(scroller.viewportHeight == 200 && !scroller.canScrollUp && !scroller.canScrollDown)
+        scroller.setViewportHeight(84)
+        scroller.scrollToOffsetY(0)
+
+        // Keyboard stepping, boundary exits, activation, and hover clearing keyboard selection.
+        scroller.selectBoundary(fromBottom: false)
+        #expect(scroller.selectedIndex == 0 && scroller.rowViews[0].isMenuHighlighted)
+        #expect(!scroller.stepSelection(by: -1) && scroller.selectedIndex == nil)
+        #expect(scroller.stepSelection(by: 1) && scroller.selectedIndex == 0)
+        #expect(scroller.stepSelection(by: 1) && scroller.selectedIndex == 1)
+        #expect(scroller.stepSelection(by: 1) && scroller.selectedIndex == 2)
+        #expect(scroller.stepSelection(by: 1) && scroller.selectedIndex == 3)
+        #expect(!scroller.stepSelection(by: 1) && scroller.selectedIndex == nil)
+        scroller.selectBoundary(fromBottom: true)
+        #expect(scroller.selectedIndex == 3 && scroller.activateSelectedEvent())
+        #expect(opened.map(\.title) == ["Sun 2"])
+
+        let enterEvent = try #require(NSEvent.enterExitEvent(
+            with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
+        ))
+        scroller.rowViews[1].mouseEntered(with: enterEvent)
+        #expect(scroller.selectedIndex == nil && scroller.rowViews[1].isHovered && !scroller.rowViews[3].isMenuHighlighted)
+
+        // Mouse click & drag-cancel inside window.
+        _ = NSApplication.shared
+        let win = NSWindow(contentRect: NSRect(x: -4000, y: -4000, width: 296, height: 84),
+                           styleMask: [.borderless], backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        win.contentView = scroller
+        scroller.layoutSubtreeIfNeeded()
+        defer { win.close() }
+        let targetRow = scroller.rowViews[0]
+        let inside = CGPoint(x: targetRow.bounds.midX, y: targetRow.bounds.midY)
+        let outside = CGPoint(x: -20, y: -20)
+        try send(.leftMouseDown, at: inside, in: targetRow, window: win)
+        try send(.leftMouseDragged, at: outside, in: targetRow, window: win)
+        try send(.leftMouseUp, at: outside, in: targetRow, window: win)
+        #expect(opened.count == 1)
+        try send(.leftMouseDown, at: inside, in: targetRow, window: win)
+        try send(.leftMouseUp, at: inside, in: targetRow, window: win)
+        #expect(opened.map(\.title) == ["Sun 2", "Sat 1"])
+
+        // beyondCap counted in header and appended as native calendarLinkItem in both modes.
+        let capped = [AgendaRange.UpcomingDayGroup(
+            day: date(calendar, 2026, 11, 21), title: "Tomorrow",
+            events: [makeEvent(title: "Sat 1", hour: 9, dayOffset: 1), makeEvent(title: "Sat 2", hour: 11, dayOffset: 1)],
+            beyondCap: 3
+        )]
+        let cappedParts = try #require(parts([], now: now, isUpcomingExpanded: true, upcomingDays: capped))
+        #expect((cappedParts.upcomingDisclosure?.view as? MenuDisclosureItemView)?.accessibilityLabel() == String(localized: "Upcoming") + DayAgendaLogic.upcomingDetail(count: 5))
+        #expect(cappedParts.items(limit: 8).last?.title == CalendarApp.appleCalendar.moreEventsTitle(3))
+        let cappedScroll = try #require(cappedParts.scrollableUpcomingItems(maxBodyHeight: 80, metrics: metrics))
+        #expect(cappedScroll.count == 2 && cappedScroll[1].title == CalendarApp.appleCalendar.moreEventsTitle(3))
+        #expect((cappedScroll[0].view as? UpcomingScrollMenuItemView)?.viewportHeight == floor(80 - metrics.standardItemHeight))
+
+        let capOnly = [AgendaRange.UpcomingDayGroup(day: date(calendar, 2026, 11, 21), title: "Tomorrow", events: [], beyondCap: 4)]
+        let capOnlyParts = try #require(parts([], now: now, isUpcomingExpanded: true, upcomingDays: capOnly))
+        #expect(capOnlyParts.items(limit: 8).last?.title == CalendarApp.appleCalendar.moreEventsTitle(4))
+        #expect(capOnlyParts.scrollableUpcomingItems(maxBodyHeight: 100, metrics: metrics) == nil)
+    }
+
+    @Test func upcomingScrollWidthClampingRTLAndHundredEventBuild() throws {
+        let longTitle = String(repeating: "QuarterlyArchitectureAlignmentSyncWithoutSpaces_", count: 5)
+        let longLoc = String(repeating: "BuildingFortyTwoNorthWingConferenceRoomAlpha_", count: 5)
+        let longEvent = makeEvent(title: longTitle, hour: 9, dayOffset: 1, location: longLoc)
+        let header = UpcomingDayHeaderView(full: "الخميس ٢٦ نوفمبر ٢٠٢٦", emphasizedRange: nil, width: 294, isFirst: true)
+        let row = UpcomingEventMenuItemView(event: longEvent, dayLabel: "Tomorrow", timeText: "09:00", venueText: longLoc, namesCalendar: true, width: 294) { _ in }
+        let scroller = UpcomingScrollMenuItemView(groups: [(header: header, rows: [row])], width: 294, viewportHeight: 58, minViewportHeight: 58)
+        scroller.userInterfaceLayoutDirection = .rightToLeft
+        scroller.layoutSubtreeIfNeeded()
+        #expect(scroller.fittingSize.width <= 294.5)
+        #expect(header.userInterfaceLayoutDirection == .rightToLeft && row.userInterfaceLayoutDirection == .rightToLeft)
+
+        let now = date(calendar, 2026, 11, 20, 12)
+        let hundredGroups = (1...7).map { offset in
+            let count = offset == 7 ? 10 : 15
+            return upcomingGroup(offset, title: "Day \(offset)", events: (0..<count).map { idx in
+                makeEvent(title: "Up \(offset)-\(idx)", hour: 8 + (idx % 12), dayOffset: offset)
+            })
+        }
+        let metrics = MenuHeightMetrics.measure()
+        let elapsed = ContinuousClock().measure {
+            let big = parts([], now: now, isUpcomingExpanded: true, upcomingDays: hundredGroups)!
+            let built = big.scrollableUpcomingItems(maxBodyHeight: 260, metrics: metrics)
+            #expect((built?.first?.view as? UpcomingScrollMenuItemView)?.rowViews.count == 100)
+        }
+        #expect(elapsed < .seconds(3))
     }
 
     @Test func inProgressAndParticipationBadgesAndJoinButtonBehaviors() throws {
@@ -335,6 +488,7 @@ import Testing
         _ = (retained.earlierDisclosure.first?.view as? MenuDisclosureItemView)?.accessibilityPerformPress()
         _ = (retained.upcomingDisclosure?.view as? MenuDisclosureItemView)?.accessibilityPerformPress()
         retained.trailing(2).first?.submenu?.delegate?.menuNeedsUpdate?(retained.trailing(2).first!.submenu!)
+        _ = retained.scrollableUpcomingItems(maxBodyHeight: 120, metrics: .measure())
         #expect(ref.value == nil)
 
         // Order & screen fitting

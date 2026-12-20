@@ -16,22 +16,27 @@ enum DayEventMenuItems {
         let rows: [NSMenuItem]
     }
 
-    /// An inline disclosure's rows, sliced to however many fit on screen.
+    /// An inline disclosure's rows, sliced to however many fit on screen or hosted in a scroll view.
     struct DisclosureRows {
         /// Rows the section can show, not counting day headers or an overflow item.
         let count: Int
         /// Predicted height in points for `limit` rows (`0...count`), without allocating submenus.
         private let measure: (_ limit: Int, _ metrics: MenuHeightMetrics) -> CGFloat
+        /// Builds a height-constrained scrollable replacement (e.g. `UpcomingScrollMenuItemView`) when
+        /// all rows don't fit inline within `maxHeight`, or `nil` when `maxHeight` is too small.
+        let scrollableItems: ((_ maxHeight: CGFloat, _ metrics: MenuHeightMetrics) -> [NSMenuItem]?)?
         /// The items for `limit` rows (`0...count`), with any day headers or overflow item.
         let items: (_ limit: Int) -> [NSMenuItem]
 
         init(
             count: Int,
             measure: ((_ limit: Int, _ metrics: MenuHeightMetrics) -> CGFloat)? = nil,
+            scrollableItems: ((_ maxHeight: CGFloat, _ metrics: MenuHeightMetrics) -> [NSMenuItem]?)? = nil,
             items: @escaping (_ limit: Int) -> [NSMenuItem]
         ) {
             self.count = count
             self.measure = measure ?? { limit, metrics in metrics.height(of: items(limit)) }
+            self.scrollableItems = scrollableItems
             self.items = items
         }
 
@@ -107,17 +112,22 @@ enum DayEventMenuItems {
         let upcomingDisclosure: NSMenuItem?
         /// Initial expansion state for `upcomingDisclosure`.
         let isUpcomingExpanded: Bool
-        /// Lookahead upcoming-week day groups.
-        let upcomingGroups: [UpcomingGroup]
+        /// Lookahead upcoming-week rows (native when fitting, scrollable when overflowing).
+        let upcomingRows: DisclosureRows?
 
         var leading: [NSMenuItem] { [header] + earlierDisclosure }
 
         var totalUpcomingGroupRows: Int {
-            upcomingGroups.reduce(0) { $0 + $1.rows.count }
+            upcomingRows?.count ?? 0
         }
 
         func visibleUpcomingItems(maxRows: Int? = nil) -> [NSMenuItem] {
-            DayEventMenuItems.visibleUpcomingItems(upcomingGroups, maxRows: maxRows)
+            guard let upcomingRows else { return [] }
+            return upcomingRows.items(maxRows ?? upcomingRows.count)
+        }
+
+        func scrollableUpcomingItems(maxBodyHeight: CGFloat, metrics: MenuHeightMetrics) -> [NSMenuItem]? {
+            upcomingRows?.scrollableItems?(maxBodyHeight, metrics)
         }
 
         func predictedHeight(
@@ -137,11 +147,14 @@ enum DayEventMenuItems {
                 return height
             }
             if isUpcomingExpanded {
-                let rowLimit = maxUpcomingRows ?? totalUpcomingGroupRows
-                if rowLimit > 0 {
-                    height += metrics.separatorHeight
-                    height += metrics.height(of: upcomingDisclosure)
-                    height += DayEventMenuItems.visibleUpcomingHeight(upcomingGroups, maxRows: rowLimit, metrics: metrics)
+                if let upcomingRows {
+                    let rowLimit = maxUpcomingRows ?? upcomingRows.count
+                    let bodyHeight = upcomingRows.height(rowLimit, metrics)
+                    if bodyHeight > 0 {
+                        height += metrics.separatorHeight
+                        height += metrics.height(of: upcomingDisclosure)
+                        height += bodyHeight
+                    }
                 }
             } else {
                 height += metrics.separatorHeight
@@ -161,11 +174,14 @@ enum DayEventMenuItems {
                 return result
             }
             if isUpcomingExpanded {
-                let rowLimit = maxUpcomingRows ?? totalUpcomingGroupRows
-                if rowLimit > 0 {
-                    result.append(upcomingSeparator)
-                    result.append(upcomingDisclosure)
-                    result.append(contentsOf: visibleUpcomingItems(maxRows: rowLimit))
+                if let upcomingRows {
+                    let rowLimit = maxUpcomingRows ?? upcomingRows.count
+                    let bodyItems = upcomingRows.items(rowLimit)
+                    if !bodyItems.isEmpty {
+                        result.append(upcomingSeparator)
+                        result.append(upcomingDisclosure)
+                        result.append(contentsOf: bodyItems)
+                    }
                 }
             } else {
                 result.append(upcomingSeparator)
@@ -269,31 +285,52 @@ enum DayEventMenuItems {
             return item
         }
 
-        func buildUpcomingGroups(target: AnyObject?) -> [UpcomingGroup] {
-            selection.upcomingDays
-                .filter { !$0.events.isEmpty }
-                .enumerated()
-                .map { index, group in
-                    let headerParts = DayAgendaLogic.compactUpcomingDayParts(
-                        for: group.day,
-                        today: selection.today,
-                        calendar: selection.calendar
-                    )
-                    let headerItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-                    headerItem.isEnabled = false
-                    headerItem.view = UpcomingDayHeaderView(
-                        full: headerParts.full,
-                        emphasizedRange: headerParts.emphasizedRange,
-                        width: selection.width,
-                        isFirst: index == 0
-                    )
-                    return UpcomingGroup(
-                        header: headerItem,
-                        rows: group.events.map {
-                            upcomingEventItem($0, group: group, target: target)
-                        }
-                    )
-                }
+        func upcomingHeaderView(for group: AgendaRange.UpcomingDayGroup, isFirst: Bool) -> UpcomingDayHeaderView {
+            let headerParts = DayAgendaLogic.compactUpcomingDayParts(
+                for: group.day,
+                today: selection.today,
+                calendar: selection.calendar
+            )
+            return UpcomingDayHeaderView(
+                full: headerParts.full,
+                emphasizedRange: headerParts.emphasizedRange,
+                width: selection.width,
+                isFirst: isFirst
+            )
+        }
+
+        func upcomingHeaderItem(for group: AgendaRange.UpcomingDayGroup, isFirst: Bool) -> NSMenuItem {
+            let headerItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+            headerItem.isEnabled = false
+            headerItem.view = upcomingHeaderView(for: group, isFirst: isFirst)
+            return headerItem
+        }
+
+        func upcomingEventRowView(
+            _ event: CalendarEvent,
+            group: AgendaRange.UpcomingDayGroup
+        ) -> UpcomingEventMenuItemView {
+            let timeText = DayAgendaLogic.compactStartTimeText(
+                for: event,
+                on: group.day,
+                calendar: selection.calendar
+            )
+            let spokenTimeText = EventLayout.timeText(
+                for: event,
+                on: group.day,
+                calendar: selection.calendar
+            )
+            let venueText = DayAgendaLogic.upcomingVenueText(for: event)
+            return UpcomingEventMenuItemView(
+                event: event,
+                dayLabel: group.title,
+                timeText: timeText,
+                spokenTimeText: spokenTimeText,
+                venueText: venueText,
+                namesCalendar: namesCalendar,
+                width: selection.width,
+                onOpenEvent: openHandler
+            )
         }
 
         func submenuEventItem(_ event: CalendarEvent, on day: Date, target: AnyObject?) -> NSMenuItem {
@@ -313,12 +350,129 @@ enum DayEventMenuItems {
             return item
         }
 
-        func calendarLinkItem(target: AnyObject?, topLevel: Bool) -> NSMenuItem {
-            let raw = calendarApp.moreEventsTitle(state.beyondCap)
+        func calendarLinkItem(beyondCap: Int, target: AnyObject?, topLevel: Bool) -> NSMenuItem {
+            let raw = calendarApp.moreEventsTitle(beyondCap)
             let title = topLevel ? fitter.topLevelTitle(raw) : fitter.title(raw)
             let item = NSMenuItem(title: title, action: openCalendar, keyEquivalent: "")
             item.target = target
             return item
+        }
+
+        let nonEmptyUpcomingDays = selection.upcomingDays.filter { !$0.events.isEmpty }
+        let upcomingBeyondCap = selection.upcomingDays.reduce(0) { $0 + $1.beyondCap }
+        let upcomingRowCount = nonEmptyUpcomingDays.reduce(0) { $0 + $1.events.count }
+        let upcomingTotalCount = upcomingRowCount + upcomingBeyondCap
+
+        /// Uses lightweight metadata for height probing and builds either native individual
+        /// `NSMenuItem`s (when everything fits) or one height-constrained `UpcomingScrollMenuItemView`
+        /// containing every event across the 7-day window.
+        func makeUpcomingRows(target: AnyObject?) -> DisclosureRows {
+            if upcomingRowCount == 0 && upcomingBeyondCap > 0 {
+                return DisclosureRows(
+                    count: 1,
+                    measure: { limit, metrics in limit >= 1 ? metrics.standardItemHeight : 0 },
+                    scrollableItems: nil,
+                    items: { [weak target] limit in
+                        limit >= 1 ? [calendarLinkItem(beyondCap: upcomingBeyondCap, target: target, topLevel: true)] : []
+                    }
+                )
+            }
+
+            let dayMeta = nonEmptyUpcomingDays.enumerated().map { index, group in
+                (
+                    headerHeight: index == 0 ? UpcomingDayHeaderView.firstHeight : UpcomingDayHeaderView.subsequentHeight,
+                    rowHeights: group.events.map {
+                        UpcomingEventMenuItemView.rowHeight(hasCalendarLine: namesCalendar && !$0.calendarTitle.isEmpty)
+                    }
+                )
+            }
+            let minViewportHeight = dayMeta[0].headerHeight + dayMeta[0].rowHeights[0]
+            var cachedHeaders: [Int: NSMenuItem] = [:]
+            var cachedRows: [Int: NSMenuItem] = [:]
+
+            return DisclosureRows(
+                count: upcomingRowCount,
+                measure: { limit, metrics in
+                    let clamped = min(max(limit, 0), upcomingRowCount)
+                    var remaining = clamped
+                    var height: CGFloat = 0
+                    for meta in dayMeta {
+                        let takenCount = min(meta.rowHeights.count, remaining)
+                        guard takenCount > 0 else { break }
+                        height += meta.headerHeight
+                        height += meta.rowHeights.prefix(takenCount).reduce(0, +)
+                        remaining -= takenCount
+                        if remaining == 0 { break }
+                    }
+                    if clamped > 0 && upcomingBeyondCap > 0 {
+                        height += metrics.standardItemHeight
+                    }
+                    return height
+                },
+                scrollableItems: { [weak target] maxBodyHeight, metrics in
+                    let trailingHeight: CGFloat = upcomingBeyondCap > 0 ? metrics.standardItemHeight : 0
+                    let viewportHeight = floor(maxBodyHeight - trailingHeight)
+                    guard viewportHeight >= minViewportHeight else { return nil }
+                    let builtGroups = nonEmptyUpcomingDays.enumerated().map { index, group in
+                        (
+                            header: upcomingHeaderView(for: group, isFirst: index == 0),
+                            rows: group.events.map { upcomingEventRowView($0, group: group) }
+                        )
+                    }
+                    let scrollView = UpcomingScrollMenuItemView(
+                        groups: builtGroups,
+                        width: selection.width,
+                        viewportHeight: viewportHeight,
+                        minViewportHeight: minViewportHeight
+                    )
+                    let scrollItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+                    scrollItem.view = scrollView
+                    if upcomingBeyondCap > 0 {
+                        return [scrollItem, calendarLinkItem(beyondCap: upcomingBeyondCap, target: target, topLevel: true)]
+                    }
+                    return [scrollItem]
+                },
+                items: { [weak target] limit in
+                    let clamped = min(max(limit, 0), upcomingRowCount)
+                    guard clamped > 0 else { return [] }
+                    var remaining = clamped
+                    var flatIndex = 0
+                    var result: [NSMenuItem] = []
+
+                    for (dayIndex, group) in nonEmptyUpcomingDays.enumerated() {
+                        let takenCount = min(group.events.count, remaining)
+                        guard takenCount > 0 else { break }
+                        let headerItem: NSMenuItem
+                        if let existing = cachedHeaders[dayIndex] {
+                            headerItem = existing
+                        } else {
+                            let built = upcomingHeaderItem(for: group, isFirst: dayIndex == 0)
+                            cachedHeaders[dayIndex] = built
+                            headerItem = built
+                        }
+                        result.append(headerItem)
+                        for offset in 0..<takenCount {
+                            let key = flatIndex + offset
+                            let rowItem: NSMenuItem
+                            if let existing = cachedRows[key] {
+                                rowItem = existing
+                            } else {
+                                let built = upcomingEventItem(group.events[offset], group: group, target: target)
+                                cachedRows[key] = built
+                                rowItem = built
+                            }
+                            result.append(rowItem)
+                        }
+                        remaining -= takenCount
+                        flatIndex += group.events.count
+                        if remaining == 0 { break }
+                    }
+                    if upcomingBeyondCap > 0 {
+                        result.append(calendarLinkItem(beyondCap: upcomingBeyondCap, target: target, topLevel: true))
+                    }
+                    return result
+                }
+            )
         }
 
         /// Only visible inline rows instantiate `EventMenuItemView`; height probing uses deterministic
@@ -402,8 +556,7 @@ enum DayEventMenuItems {
             makeEarlierRows = { [weak target] in earlierRows(pastEvents, target: target) }
         }
 
-        let upcomingTotalCount = selection.upcomingDays.reduce(0) { $0 + $1.events.count }
-        let upcomingGroups = isUpcomingExpanded ? buildUpcomingGroups(target: target) : []
+        let upcomingRows = upcomingTotalCount > 0 ? makeUpcomingRows(target: target) : nil
         let upcomingSeparator = upcomingTotalCount > 0 ? NSMenuItem.separator() : nil
         var upcomingDisclosure: NSMenuItem?
         if upcomingTotalCount > 0 {
@@ -420,17 +573,7 @@ enum DayEventMenuItems {
             ) { [weak item, weak target] isExpanded in
                 guard let item else { return }
                 onToggleUpcoming?(item, isExpanded) {
-                    let groups = buildUpcomingGroups(target: target)
-                    let count = groups.reduce(0) { $0 + $1.rows.count }
-                    return DisclosureRows(
-                        count: count,
-                        measure: { limit, metrics in
-                            visibleUpcomingHeight(groups, maxRows: limit, metrics: metrics)
-                        },
-                        items: { limit in
-                            visibleUpcomingItems(groups, maxRows: limit)
-                        }
-                    )
+                    makeUpcomingRows(target: target)
                 }
             }
             upcomingDisclosure = item
@@ -446,11 +589,11 @@ enum DayEventMenuItems {
                     let title = DayAgendaLogic.moreLabel(count: overflow.count + state.beyondCap)
                     return [LazySubmenu.item(title: title) { [weak target] in
                         var more = overflow.map { submenuEventItem($0, on: selection.day, target: target) }
-                        if state.beyondCap > 0 { more += [.separator(), calendarLinkItem(target: target, topLevel: false)] }
+                        if state.beyondCap > 0 { more += [.separator(), calendarLinkItem(beyondCap: state.beyondCap, target: target, topLevel: false)] }
                         return more
                     }]
                 }
-                return state.beyondCap > 0 ? [calendarLinkItem(target: target, topLevel: true)] : []
+                return state.beyondCap > 0 ? [calendarLinkItem(beyondCap: state.beyondCap, target: target, topLevel: true)] : []
             },
             beyondCap: state.beyondCap,
             earlierDisclosure: earlierDisclosure,
@@ -459,7 +602,7 @@ enum DayEventMenuItems {
             upcomingSeparator: upcomingSeparator,
             upcomingDisclosure: upcomingDisclosure,
             isUpcomingExpanded: isUpcomingExpanded,
-            upcomingGroups: upcomingGroups
+            upcomingRows: upcomingRows
         )
     }
 }

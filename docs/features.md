@@ -19,7 +19,7 @@
 - **Badges & Join links:** Pill badges mark **Now**, **Tentative**, and **Pending** events. Allowlisted meeting links (`https`, `zoommtg`, `facetime`, `facetime-audio`) surface a one-click **Join** button.
 - **Accessibility:** With *Differentiate without color* enabled, today's rows append the calendar name to the time line, while **Upcoming** rows expand slightly (`38 pt` vs `28 pt`) to add a dedicated second line naming the calendar.
 - **Folding & caps:** Finished events collapse into an inline *earlier events* section (staying expanded while open). Up to 8 upcoming events appear inline on today's agenda (fewer on short screens so footer items stay visible), with remaining events in a lazy *more events* submenu; days over 100 all-day or 100 timed events link to your calendar app.
-- **Upcoming week (automatic):** In **Settings › Calendar**, *Agenda › Upcoming week (automatic)* adds a collapsible **Upcoming** section pulling up to 7 days ahead (up to 8 combined events) when viewing today with at most 2 events left. Multi-day events are listed once, on their first visible day.
+- **Upcoming week (automatic):** In **Settings › Calendar**, *Agenda › Upcoming week (automatic)* adds a collapsible **Upcoming** section pulling all events up to 7 days ahead when viewing today with at most 2 events left, showing them inline and scrolling smoothly inside the menu whenever they exceed the remaining screen height so footer items stay visible. Multi-day events are listed once, on their first visible day.
 
 ## Keyboard Navigation & Global Shortcut
 

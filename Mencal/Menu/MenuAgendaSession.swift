@@ -52,6 +52,8 @@ final class MenuAgendaSession {
     private var truncatedDisclosures: Set<ObjectIdentifier> = []
     /// Currently highlighted pill-row view, if any.
     private(set) var highlightedPillView: MenuPillHighlightView?
+    /// Currently highlighted scrollable Upcoming container view, if any.
+    private(set) var highlightedScrollView: UpcomingScrollMenuItemView?
     /// The day whose *earlier events* section is expanded in this opening, so rebuilding the
     /// agenda (an event finishing, a sync) keeps it expanded. Cleared when the opening ends.
     private(set) var earlierExpandedDay: Date?
@@ -81,7 +83,8 @@ final class MenuAgendaSession {
         before anchor: NSMenuItem,
         separator: NSMenuItem
     ) {
-        if let current = highlightedPillView, !items.contains(where: { $0.view === current }) {
+        if (highlightedPillView != nil && !items.contains(where: { $0.view === highlightedPillView }))
+            || (highlightedScrollView != nil && !items.contains(where: { $0.view === highlightedScrollView })) {
             clearHighlight()
         }
         expandedDisclosureItems.removeAll()
@@ -183,6 +186,7 @@ final class MenuAgendaSession {
 
         var chosen: [NSMenuItem]
         var finalLimit: Int
+        var isScrollableFallback = false
         if let maxHeight {
             let remaining = maxHeight - menu.size.height
             guard content.count > 0 else { return false }
@@ -190,6 +194,10 @@ final class MenuAgendaSession {
             if content.height(content.count, metrics) <= remaining {
                 chosen = content.allItems
                 chosenLimit = content.count
+            } else if let scrollable = content.scrollableItems?(remaining, metrics), !scrollable.isEmpty {
+                chosen = scrollable
+                chosenLimit = 0
+                isScrollableFallback = true
             } else {
                 let limit = DayAgendaLogic.largestFittingCount(upTo: max(content.count - 1, 0)) { candidate in
                     content.height(candidate, metrics) <= remaining
@@ -205,20 +213,32 @@ final class MenuAgendaSession {
             finalLimit = chosenLimit
             insert(chosen, after: disclosureItem, in: menu)
             if menu.size.height > maxHeight {
-                remove(chosen, from: menu)
-                chosen = []
-                if chosenLimit > 0 {
-                    let fallbackStart = max(0, min(content.count - 1, chosenLimit - 1))
-                    for candidate in stride(from: fallbackStart, through: 0, by: -1) {
-                        let items = content.items(candidate)
-                        guard !items.isEmpty else { break }
-                        insert(items, after: disclosureItem, in: menu)
-                        if menu.size.height <= maxHeight {
-                            chosen = items
-                            finalLimit = candidate
-                            break
+                if isScrollableFallback, let scrollView = chosen.first?.view as? UpcomingScrollMenuItemView {
+                    let excess = ceil(menu.size.height - maxHeight)
+                    let adjusted = scrollView.viewportHeight - excess
+                    if adjusted >= scrollView.minViewportHeight {
+                        scrollView.setViewportHeight(adjusted)
+                    }
+                    if menu.size.height > maxHeight {
+                        remove(chosen, from: menu)
+                        chosen = []
+                    }
+                } else {
+                    remove(chosen, from: menu)
+                    chosen = []
+                    if chosenLimit > 0 {
+                        let fallbackStart = max(0, min(content.count - 1, chosenLimit - 1))
+                        for candidate in stride(from: fallbackStart, through: 0, by: -1) {
+                            let items = content.items(candidate)
+                            guard !items.isEmpty else { break }
+                            insert(items, after: disclosureItem, in: menu)
+                            if menu.size.height <= maxHeight {
+                                chosen = items
+                                finalLimit = candidate
+                                break
+                            }
+                            remove(items, from: menu)
                         }
-                        remove(items, from: menu)
                     }
                 }
             }
@@ -304,7 +324,8 @@ final class MenuAgendaSession {
     }
 
     private func removeTrackedItem(_ victim: NSMenuItem, from menu: NSMenu) {
-        if let current = highlightedPillView, victim.view === current {
+        if (highlightedPillView != nil && victim.view === highlightedPillView)
+            || (highlightedScrollView != nil && victim.view === highlightedScrollView) {
             clearHighlight()
         }
         menu.removeItem(victim)
@@ -340,7 +361,8 @@ final class MenuAgendaSession {
     }
 
     private func remove(_ items: [NSMenuItem], from menu: NSMenu) {
-        if let current = highlightedPillView, items.contains(where: { $0.view === current }) {
+        if (highlightedPillView != nil && items.contains(where: { $0.view === highlightedPillView }))
+            || (highlightedScrollView != nil && items.contains(where: { $0.view === highlightedScrollView })) {
             clearHighlight()
         }
         for item in items where item.menu === menu {
@@ -356,21 +378,35 @@ final class MenuAgendaSession {
         eventItems.removeAll { item in items.contains { $0 === item } }
     }
 
-    /// Updates the active pill highlight to match the menu's currently highlighted `item`,
-    /// clearing any stale menu highlight or hover state from other pill rows.
-    func updateHighlight(to item: NSMenuItem?) {
+    /// Updates the active pill or scroll-container highlight to match the menu's currently
+    /// highlighted `item`, clearing any stale menu highlight or hover state from other rows.
+    func updateHighlight(to item: NSMenuItem?, triggerKeyCode: UInt16? = nil) {
         let next = item?.view as? MenuPillHighlightView
         if let previous = highlightedPillView, previous !== next {
             previous.setMenuHighlighted(false)
             previous.clearHover()
         }
+        let nextScroll = item?.view as? UpcomingScrollMenuItemView
+        if let previousScroll = highlightedScrollView, previousScroll !== nextScroll {
+            previousScroll.clearSelectionAndHover()
+        }
         for eventItem in eventItems {
             if let pill = eventItem.view as? MenuPillHighlightView, pill !== next {
                 pill.clearHover()
+            } else if let scroller = eventItem.view as? UpcomingScrollMenuItemView, scroller !== nextScroll {
+                scroller.clearSelectionAndHover()
             }
         }
         highlightedPillView = next
         next?.setMenuHighlighted(true)
+        if let nextScroll, nextScroll !== highlightedScrollView {
+            if triggerKeyCode == 125 {
+                nextScroll.selectBoundary(fromBottom: false)
+            } else if triggerKeyCode == 126 {
+                nextScroll.selectBoundary(fromBottom: true)
+            }
+        }
+        highlightedScrollView = nextScroll
     }
 
     /// Clears the active pill highlight and any stale hover state across agenda rows.

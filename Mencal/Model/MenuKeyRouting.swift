@@ -7,6 +7,7 @@ nonisolated enum MenuKeyRouting {
         case none
         case disclosure
         case eventRow
+        case scrollContainer
         case nativeItem(hasSubmenu: Bool)
     }
 
@@ -14,6 +15,7 @@ nonisolated enum MenuKeyRouting {
     enum Decision: Equatable, Sendable {
         case toggleDisclosure
         case openEvent
+        case stepScroll(Int)
         case sendToCalendar(CalendarKey)
         case passToMenu
     }
@@ -21,6 +23,8 @@ nonisolated enum MenuKeyRouting {
     private static let returnKeyCode: UInt16 = 36
     private static let spaceKeyCode: UInt16 = 49
     private static let keypadEnterKeyCode: UInt16 = 76
+    private static let downArrowKeyCode: UInt16 = 125
+    private static let upArrowKeyCode: UInt16 = 126
 
     /// Decides whether an incoming key-down event activates a highlighted custom menu row,
     /// drives the calendar grid, or passes through to `NSMenu`.
@@ -42,7 +46,13 @@ nonisolated enum MenuKeyRouting {
                 return .toggleDisclosure
             case .eventRow where keyCode == returnKeyCode || keyCode == keypadEnterKeyCode:
                 return .openEvent
-            case .none, .disclosure, .eventRow, .nativeItem:
+            case .scrollContainer where keyCode == downArrowKeyCode:
+                return .stepScroll(1)
+            case .scrollContainer where keyCode == upArrowKeyCode:
+                return .stepScroll(-1)
+            case .scrollContainer where keyCode == returnKeyCode || keyCode == keypadEnterKeyCode:
+                return .openEvent
+            case .none, .disclosure, .eventRow, .scrollContainer, .nativeItem:
                 break
             }
         }

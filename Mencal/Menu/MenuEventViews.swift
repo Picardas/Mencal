@@ -9,9 +9,11 @@ class MenuPillHighlightView: NSView {
     private(set) var isHovered = false
     private(set) var isPressed = false
     private(set) var isMenuHighlighted = false
+    var onHoverEntered: (() -> Void)?
 
     var showsHighlight: Bool {
-        isHovered || isPressed || isMenuHighlighted || (enclosingMenuItem?.isHighlighted == true)
+        let isItemHighlighted = (enclosingMenuItem?.view === self) && (enclosingMenuItem?.isHighlighted == true)
+        return isHovered || isPressed || isMenuHighlighted || isItemHighlighted
     }
 
     var pillCornerRadius: CGFloat { 8 }
@@ -46,6 +48,7 @@ class MenuPillHighlightView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovered = true
+        onHoverEntered?()
         needsDisplay = true
     }
 
@@ -78,10 +81,14 @@ class MenuPillHighlightView: NSView {
         needsDisplay = true
     }
 
-    func clearHover() {
-        guard isHovered else { return }
-        isHovered = false
+    func setHovered(_ hovered: Bool) {
+        guard isHovered != hovered else { return }
+        isHovered = hovered
         needsDisplay = true
+    }
+
+    func clearHover() {
+        setHovered(false)
     }
 
     func shouldHandlePress(at point: CGPoint) -> Bool {
@@ -783,6 +790,10 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
     private static let singleLineHeight: CGFloat = 28
     private static let withCalendarLineHeight: CGFloat = 38
 
+    static func rowHeight(hasCalendarLine: Bool) -> CGFloat {
+        hasCalendarLine ? withCalendarLineHeight : singleLineHeight
+    }
+
     private static let videoSymbolImage: NSImage? = {
         let config = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .regular)
         return NSImage(systemSymbolName: "video.fill", accessibilityDescription: nil)?
@@ -844,7 +855,7 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
         self.statusBadgeTitle = participationTitle
 
         let showCalendarLine = namesCalendar && !event.calendarTitle.isEmpty
-        let height = showCalendarLine ? Self.withCalendarLineHeight : Self.singleLineHeight
+        let height = Self.rowHeight(hasCalendarLine: showCalendarLine)
         let preferredSize = NSSize(width: width, height: height)
         self.preferredSize = preferredSize
 
@@ -1119,6 +1130,311 @@ final class UpcomingEventMenuItemView: MenuPillHighlightView, MenuEventRowView {
 
     override var userInterfaceLayoutDirection: NSUserInterfaceLayoutDirection {
         didSet { propagateLayoutDirectionToSubviews(userInterfaceLayoutDirection) }
+    }
+}
+
+/// Hosts expanded Upcoming day headers and rows inside a height-constrained `NSScrollView`
+/// so overflowing weeks scroll smoothly inside the menu while Today and the footer stay pinned.
+final class UpcomingScrollMenuItemView: NSView {
+    private final class FlippedDocumentView: NSView {
+        override var isFlipped: Bool { true }
+        override var allowsVibrancy: Bool { true }
+    }
+
+    let contentHeight: CGFloat
+    let minViewportHeight: CGFloat
+    private(set) var viewportHeight: CGFloat
+    let scrollView: NSScrollView
+    let headerViews: [UpcomingDayHeaderView]
+    let rowViews: [UpcomingEventMenuItemView]
+    private let rowHeaderIndex: [Int?]
+    private(set) var selectedIndex: Int?
+    private var preferredSize: NSSize
+    private var widthConstraint: NSLayoutConstraint?
+    private var heightConstraint: NSLayoutConstraint?
+    private let topEdgeRule = HairlineRuleView()
+    private let bottomEdgeRule = HairlineRuleView()
+    private var boundsObserver: (any NSObjectProtocol)?
+
+    override var intrinsicContentSize: NSSize { preferredSize }
+    override var allowsVibrancy: Bool { true }
+    override var isFlipped: Bool { true }
+    override var userInterfaceLayoutDirection: NSUserInterfaceLayoutDirection {
+        didSet { propagateLayoutDirectionToSubviews(userInterfaceLayoutDirection) }
+    }
+
+    var currentScrollOffsetY: CGFloat { scrollView.contentView.bounds.origin.y }
+    var canScrollUp: Bool { currentScrollOffsetY > 0.5 }
+    var canScrollDown: Bool { currentScrollOffsetY + viewportHeight < contentHeight - 0.5 }
+    var topEdgeRuleHidden: Bool { topEdgeRule.isHidden }
+    var bottomEdgeRuleHidden: Bool { bottomEdgeRule.isHidden }
+
+    init(
+        groups: [(header: UpcomingDayHeaderView, rows: [UpcomingEventMenuItemView])],
+        width: CGFloat,
+        viewportHeight: CGFloat,
+        minViewportHeight: CGFloat
+    ) {
+        let documentView = FlippedDocumentView()
+        var collectedHeaders: [UpcomingDayHeaderView] = []
+        var collectedRows: [UpcomingEventMenuItemView] = []
+        var headerForRow: [Int?] = []
+        var y: CGFloat = 0
+
+        for group in groups where !group.rows.isEmpty {
+            let headerIndex = collectedHeaders.count
+            let header = group.header
+            let headerHeight = header.frame.height > 0 ? header.frame.height : header.fittingSize.height
+            header.frame = NSRect(x: 0, y: y, width: width, height: headerHeight)
+            header.autoresizingMask = [.width]
+            documentView.addSubview(header)
+            collectedHeaders.append(header)
+            y += headerHeight
+
+            for (rowOffset, row) in group.rows.enumerated() {
+                let rowHeight = row.frame.height > 0 ? row.frame.height : row.fittingSize.height
+                row.frame = NSRect(x: 0, y: y, width: width, height: rowHeight)
+                row.autoresizingMask = [.width]
+                documentView.addSubview(row)
+                collectedRows.append(row)
+                headerForRow.append(rowOffset == 0 ? headerIndex : nil)
+                y += rowHeight
+            }
+        }
+
+        let clampedMin = max(1, floor(minViewportHeight))
+        let clampedViewport = max(1, floor(viewportHeight))
+        let size = NSSize(width: width, height: clampedViewport)
+
+        self.contentHeight = y
+        self.minViewportHeight = clampedMin
+        self.viewportHeight = clampedViewport
+        self.headerViews = collectedHeaders
+        self.rowViews = collectedRows
+        self.rowHeaderIndex = headerForRow
+        self.preferredSize = size
+
+        documentView.frame = NSRect(x: 0, y: 0, width: width, height: y)
+
+        let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
+        scrollView.drawsBackground = false
+        scrollView.contentView.drawsBackground = false
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.contentInsets = NSEdgeInsetsZero
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.verticalScrollElasticity = .allowed
+        scrollView.documentView = documentView
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        self.scrollView = scrollView
+
+        topEdgeRule.translatesAutoresizingMaskIntoConstraints = false
+        bottomEdgeRule.translatesAutoresizingMaskIntoConstraints = false
+
+        super.init(frame: NSRect(origin: .zero, size: size))
+        autoresizingMask = [.width]
+
+        addSubview(scrollView)
+        addSubview(topEdgeRule)
+        addSubview(bottomEdgeRule)
+
+        let widthConstraint = widthAnchor.constraint(equalToConstant: width)
+        widthConstraint.priority = NSLayoutConstraint.Priority(999)
+        let heightConstraint = heightAnchor.constraint(equalToConstant: clampedViewport)
+        heightConstraint.priority = NSLayoutConstraint.Priority(999)
+        self.widthConstraint = widthConstraint
+        self.heightConstraint = heightConstraint
+
+        NSLayoutConstraint.activate([
+            widthConstraint,
+            heightConstraint,
+
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            topEdgeRule.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            topEdgeRule.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            topEdgeRule.topAnchor.constraint(equalTo: topAnchor),
+            topEdgeRule.heightAnchor.constraint(equalToConstant: 1),
+
+            bottomEdgeRule.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            bottomEdgeRule.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            bottomEdgeRule.bottomAnchor.constraint(equalTo: bottomAnchor),
+            bottomEdgeRule.heightAnchor.constraint(equalToConstant: 1),
+        ])
+
+        for row in rowViews {
+            row.onHoverEntered = { [weak self, weak row] in
+                guard let self, let row else { return }
+                self.selectedIndex = nil
+                for other in self.rowViews where other !== row {
+                    other.setMenuHighlighted(false)
+                    other.clearHover()
+                }
+                row.setMenuHighlighted(false)
+            }
+        }
+
+        scrollToOffsetY(0)
+
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.handleScrollBoundsChanged() }
+            } else {
+                Task { @MainActor [weak self] in self?.handleScrollBoundsChanged() }
+            }
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    isolated deinit {
+        if let boundsObserver {
+            NotificationCenter.default.removeObserver(boundsObserver)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            scrollToOffsetY(0)
+            if contentHeight > viewportHeight + 0.5 {
+                scrollView.flashScrollers()
+            }
+        } else {
+            clearSelectionAndHover()
+        }
+    }
+
+    func scrollToOffsetY(_ y: CGFloat) {
+        let maxOffset = max(0, contentHeight - viewportHeight)
+        let clamped = min(max(y, 0), maxOffset)
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: clamped))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        updateEdgeRules()
+    }
+
+    func setViewportHeight(_ newHeight: CGFloat) {
+        let clamped = max(1, floor(newHeight))
+        viewportHeight = clamped
+        preferredSize = NSSize(width: preferredSize.width, height: clamped)
+        heightConstraint?.constant = clamped
+        setFrameSize(preferredSize)
+        scrollView.frame = NSRect(origin: .zero, size: preferredSize)
+        invalidateIntrinsicContentSize()
+        scrollToOffsetY(currentScrollOffsetY)
+    }
+
+    func selectBoundary(fromBottom: Bool) {
+        guard !rowViews.isEmpty else { return }
+        let index = fromBottom ? rowViews.count - 1 : 0
+        applySelection(index)
+        scrollRowIntoView(at: index)
+    }
+
+    @discardableResult
+    func stepSelection(by delta: Int) -> Bool {
+        guard !rowViews.isEmpty, delta != 0 else { return false }
+        let current = selectedIndex ?? rowViews.firstIndex(where: \.isHovered)
+        guard let current else {
+            let index = delta > 0 ? 0 : rowViews.count - 1
+            applySelection(index)
+            scrollRowIntoView(at: index)
+            return true
+        }
+        let next = current + delta
+        guard rowViews.indices.contains(next) else {
+            clearSelectionAndHover()
+            return false
+        }
+        applySelection(next)
+        scrollRowIntoView(at: next)
+        return true
+    }
+
+    @discardableResult
+    func activateSelectedEvent() -> Bool {
+        guard let index = selectedIndex ?? rowViews.firstIndex(where: \.isHovered),
+              rowViews.indices.contains(index)
+        else { return false }
+        rowViews[index].openEvent()
+        return true
+    }
+
+    func clearSelectionAndHover() {
+        selectedIndex = nil
+        for row in rowViews {
+            row.setMenuHighlighted(false)
+            row.clearHover()
+        }
+    }
+
+    private func applySelection(_ index: Int) {
+        selectedIndex = index
+        for (i, row) in rowViews.enumerated() {
+            row.clearHover()
+            row.setMenuHighlighted(i == index)
+        }
+    }
+
+    private func scrollRowIntoView(at index: Int) {
+        guard rowViews.indices.contains(index) else { return }
+        if index == 0 {
+            scrollToOffsetY(0)
+            return
+        }
+        let rowFrame = rowViews[index].frame
+        var targetTop = rowFrame.minY
+        if let headerIndex = rowHeaderIndex[index], headerViews.indices.contains(headerIndex) {
+            targetTop = min(targetTop, headerViews[headerIndex].frame.minY)
+        }
+        let targetBottom = rowFrame.maxY
+        let visibleTop = currentScrollOffsetY
+        let visibleBottom = visibleTop + viewportHeight
+        if targetTop < visibleTop {
+            scrollToOffsetY(targetTop)
+        } else if targetBottom > visibleBottom {
+            scrollToOffsetY(targetBottom - viewportHeight)
+        }
+    }
+
+    private func updateEdgeRules() {
+        topEdgeRule.isHidden = !canScrollUp
+        bottomEdgeRule.isHidden = !canScrollDown
+    }
+
+    private func handleScrollBoundsChanged() {
+        updateEdgeRules()
+        guard let window, let documentView = scrollView.documentView else { return }
+        let clipView = scrollView.contentView
+        let clipPoint = clipView.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        guard clipView.bounds.contains(clipPoint) else {
+            for row in rowViews { row.clearHover() }
+            return
+        }
+        let docPoint = documentView.convert(clipPoint, from: clipView)
+        let matched = rowViews.first { $0.frame.contains(docPoint) }
+        for row in rowViews {
+            row.setHovered(row === matched)
+        }
+        if matched != nil {
+            selectedIndex = nil
+            for row in rowViews {
+                row.setMenuHighlighted(false)
+            }
+        }
     }
 }
 
