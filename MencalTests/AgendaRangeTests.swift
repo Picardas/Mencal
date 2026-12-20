@@ -124,26 +124,40 @@ import Testing
         #expect(groups[2].title == "Tuesday, 5 January 2027")
     }
 
-    @Test func capsCombinedEventsAtEightIncludingSelectedDay() {
+    @Test func returnsAllUpcomingEventsAcrossSevenDaysAndCarriesBeyondCap() {
         let today = date(calendar, 2026, 11, 20)
-        let day1 = date(calendar, 2026, 11, 21)
-        let day2 = date(calendar, 2026, 11, 22)
-        let day3 = date(calendar, 2026, 11, 23)
+        var eventsByDay: [Date: DayEvents] = [:]
+        var expectedTitles: [String] = []
+        for offset in 1...7 {
+            let day = date(calendar, 2026, 11, 20 + offset)
+            let hours = offset <= 1 ? [8, 9, 10] : [10, 12]
+            eventsByDay[day] = dayEvents(hours, on: day)
+            expectedTitles.append(contentsOf: hours.map { "Event \($0)" })
+        }
 
-        let eventsByDay = [
-            day1: dayEvents([8, 9, 10, 11], on: day1),
-            day2: dayEvents([12, 13, 14, 15], on: day2),
-            day3: dayEvents([16], on: day3),
-        ]
-
-        // 2 upcoming on selected day -> at most 6 events across lookahead groups (4 on day1 + 2 on day2).
+        // 2 upcoming on selected day + 15 events across 7 lookahead days -> all 15 returned.
         let groups = AgendaRange.upcomingGroups(
             mode: .upcomingWeek, selectedDay: today, today: today,
             selectedUpcomingCount: 2, eventsByDay: eventsByDay, calendar: calendar, locale: locale
         )
-        #expect(groups.map(\.day) == [day1, day2])
-        #expect(groups[0].events.count == 4)
-        #expect(groups[1].events.count == 2)
+        #expect(groups.count == 7)
+        #expect(groups.flatMap(\.events).map(\.title) == expectedTitles)
+        #expect(groups.allSatisfy { $0.beyondCap == 0 })
+
+        // Days beyond EventLayout.maxEventsPerDay carry beyondCap.
+        let day1 = date(calendar, 2026, 11, 21)
+        var capped = DayEvents()
+        for hour in 0..<5 {
+            let start = date(calendar, 2026, 11, 21, 9 + hour)
+            capped.append(event(start, start.addingTimeInterval(1800), title: "Capped \(hour)"), cap: 2)
+        }
+        let cappedGroups = AgendaRange.upcomingGroups(
+            mode: .upcomingWeek, selectedDay: today, today: today,
+            selectedUpcomingCount: 0, eventsByDay: [day1: capped], calendar: calendar, locale: locale
+        )
+        #expect(cappedGroups.count == 1)
+        #expect(cappedGroups[0].events.count == 2)
+        #expect(cappedGroups[0].beyondCap == 3)
     }
 
     @Test func syncUpcomingExpandedExpandsOnUpcomingWeekAndLeavesSelectedDayUnchanged() {
@@ -222,17 +236,16 @@ import Testing
         #expect(result.map { $0.events.map(\.title) } == [["On call"], ["On call"], ["On call"]])
     }
 
-    @Test func listingAMultiDayEventOnceLeavesRoomForOtherEventsUnderTheCap() {
+    @Test func listingAMultiDayEventOnceIncludesAllDailyEventsAcrossTheWeek() {
         let today = date(calendar, 2026, 11, 20)
         let vacation = event(date(calendar, 2026, 11, 21), date(calendar, 2026, 11, 28), allDay: true, title: "Vacation")
         let daily = (21...27).map { day in
             event(date(calendar, 2026, 11, day, 10), date(calendar, 2026, 11, day, 11), title: "Event \(day)")
         }
-        // 2 upcoming on the selected day leave 6 lookahead slots.
         let result = groups([vacation] + daily, today: today, selectedUpcomingCount: 2)
         let listed = result.flatMap(\.events).map(\.title)
-        #expect(listed == ["Vacation", "Event 21", "Event 22", "Event 23", "Event 24", "Event 25"])
-        #expect(result.map(\.day) == (21...25).map { date(calendar, 2026, 11, $0) })
+        #expect(listed == ["Vacation", "Event 21", "Event 22", "Event 23", "Event 24", "Event 25", "Event 26", "Event 27"])
+        #expect(result.map(\.day) == (21...27).map { date(calendar, 2026, 11, $0) })
     }
 
     @Test func aMultiDayEventIsListedOnceAcrossASpringForwardChange() {

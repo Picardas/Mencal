@@ -172,7 +172,7 @@ import Testing
         #expect(StatusItemController.matchingKeyEquivalentItem(in: h.menu, for: try keyEvent(",", modifiers: .command, keyCode: 43)) == nil)
     }
 
-    @Test func fitEventItemsTrimsUpcomingThenTodayRowsWithoutOrphanHeaders() throws {
+    @Test func fitEventItemsScrollsUpcomingWhenConstrainedAndPreservesTodayAndFooter() throws {
         let h = makeMenuHarness()
         let calendar = gregorian("Europe/London")
         let today = date(calendar, 2026, 11, 20)
@@ -180,48 +180,72 @@ import Testing
         for hour in 10...12 {
             dayEvents.append(event(date(calendar, 2026, 11, 20, hour), date(calendar, 2026, 11, 20, hour, 45), title: "Today \(hour)"), cap: EventLayout.maxEventsPerDay)
         }
-        let upcomingDays = [
-            AgendaRange.UpcomingDayGroup(day: date(calendar, 2026, 11, 21), title: "Tomorrow", events: [
-                event(date(calendar, 2026, 11, 21, 9), date(calendar, 2026, 11, 21, 10), title: "Future 1"),
-                event(date(calendar, 2026, 11, 21, 11), date(calendar, 2026, 11, 21, 12), title: "Future 2"),
-            ]),
-            AgendaRange.UpcomingDayGroup(day: date(calendar, 2026, 11, 22), title: "Sunday", events: [
-                event(date(calendar, 2026, 11, 22, 9), date(calendar, 2026, 11, 22, 10), title: "Future 3"),
-                event(date(calendar, 2026, 11, 22, 11), date(calendar, 2026, 11, 22, 12), title: "Future 4"),
-            ]),
-        ]
-        let selection = DaySelection(day: today, today: today, now: date(calendar, 2026, 11, 20, 9), calendar: calendar, events: dayEvents, width: 294, upcomingDays: upcomingDays)
-        func buildParts(expanded: Bool) throws -> DayEventMenuItems.Parts {
-            try #require(DayEventMenuItems.parts(for: selection, isUpcomingExpanded: expanded, fitter: TextFitter(menuWidth: 294), bars: BarImages(), calendarApp: .appleCalendar, target: h.target, openEvent: h.dummySelector, openCalendar: h.dummySelector))
+        let fourteenDays = (1...5).map { offset in
+            let count = offset == 5 ? 2 : 3
+            let events = (0..<count).map { idx in
+                event(date(calendar, 2026, 11, 20 + offset, 9 + idx), date(calendar, 2026, 11, 20 + offset, 10 + idx), title: "Week \(offset)-\(idx)")
+            }
+            return AgendaRange.UpcomingDayGroup(day: date(calendar, 2026, 11, 20 + offset), title: "Day \(offset)", events: events)
         }
-        func fit(_ parts: DayEventMenuItems.Parts, probe: [NSMenuItem]) {
-            h.session.replace(with: probe, in: h.menu, before: h.settingsItem, separator: h.eventsEndSeparator)
-            let available = h.menu.size.height + StatusItemController.screenMargin + 2
-            StatusItemController.fitEventItems(parts: parts, in: h.menu, before: h.settingsItem, separator: h.eventsEndSeparator, session: h.session, availableHeight: available)
-            #expect(h.menu.size.height <= available - StatusItemController.screenMargin)
-            expectFooter(in: h.menu)
+        let allFourteenTitles = fourteenDays.flatMap(\.events).map(\.title)
+        func buildParts(
+            expanded: Bool,
+            onToggleUpcoming: ((NSMenuItem, Bool, @escaping () -> DayEventMenuItems.DisclosureRows) -> Void)? = nil
+        ) throws -> DayEventMenuItems.Parts {
+            let sel = DaySelection(day: today, today: today, now: date(calendar, 2026, 11, 20, 9), calendar: calendar, events: dayEvents, width: 294, upcomingDays: fourteenDays)
+            return try #require(DayEventMenuItems.parts(for: sel, isUpcomingExpanded: expanded, fitter: TextFitter(menuWidth: 294), bars: BarImages(), calendarApp: .appleCalendar, target: h.target, openEvent: h.dummySelector, openCalendar: h.dummySelector, onToggleUpcoming: onToggleUpcoming))
         }
 
-        let expanded = try buildParts(expanded: true)
-        fit(expanded, probe: expanded.items(limit: 3, maxUpcomingRows: 3))
-        #expect(h.menu.items.filter { $0.view is UpcomingDayHeaderView }.count == 2)
-        #expect(h.menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Future 3" })
-        #expect(!h.menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Future 4" })
+        // Unconstrained budget renders all 14 upcoming events as native individual NSMenuItems (no scroll view).
+        let nativeParts = try buildParts(expanded: true)
+        StatusItemController.fitEventItems(parts: nativeParts, in: h.menu, before: h.settingsItem, separator: h.eventsEndSeparator, session: h.session, availableHeight: nil)
+        #expect(h.menu.items.compactMap { ($0.view as? UpcomingEventMenuItemView)?.event.title } == allFourteenTitles)
+        #expect(!h.menu.items.contains { $0.view is UpcomingScrollMenuItemView })
+        #expect(h.menu.size.width == 294)
+        expectFooter(in: h.menu)
 
-        fit(expanded, probe: expanded.items(limit: 3, maxUpcomingRows: 2))
-        #expect(h.menu.items.filter { $0.view is UpcomingDayHeaderView }.count == 1)
-        #expect(h.menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Future 2" })
-
-        fit(expanded, probe: expanded.items(limit: 3, maxUpcomingRows: 1))
-        #expect(h.menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today 12" } && h.menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Future 1" })
-
-        let collapsed = try buildParts(expanded: false)
-        fit(collapsed, probe: collapsed.items(limit: 3, includeUpcomingSection: false))
-        #expect(collapsed.upcomingDisclosure.map { dis in !h.menu.items.contains { $0 === dis } } ?? true)
+        // Tighter budget switches Upcoming into a single UpcomingScrollMenuItemView containing ALL 14 events.
+        var scrollMaxHeight: CGFloat = 0
+        let toggleable = try buildParts(expanded: true) { item, exp, rows in
+            h.session.toggleDisclosure(after: item, in: h.menu, isExpanded: exp, maxHeight: scrollMaxHeight, rows: rows)
+        }
+        h.session.replace(with: toggleable.items(limit: 3, includeUpcomingSection: false), in: h.menu, before: h.settingsItem, separator: h.eventsEndSeparator)
+        let todayOnlyHeight = h.menu.size.height
+        let availableScroll = todayOnlyHeight + StatusItemController.screenMargin + 190
+        scrollMaxHeight = availableScroll - StatusItemController.screenMargin
+        StatusItemController.fitEventItems(parts: toggleable, in: h.menu, before: h.settingsItem, separator: h.eventsEndSeparator, session: h.session, availableHeight: availableScroll)
+        #expect(h.menu.size.height <= scrollMaxHeight && h.menu.size.width == 294)
+        expectFooter(in: h.menu)
+        let scrollItem = try #require(h.menu.items.first { $0.view is UpcomingScrollMenuItemView })
+        let scroller = try #require(scrollItem.view as? UpcomingScrollMenuItemView)
+        #expect(scroller.rowViews.map(\.event.title) == allFourteenTitles)
+        #expect(scroller.canScrollDown && !scroller.canScrollUp)
         #expect(h.menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today 12" })
 
-        fit(collapsed, probe: collapsed.items(limit: 1, maxUpcomingRows: 0, includeUpcomingSection: false))
+        // Collapsing and re-expanding removes the scroll item cleanly and refits within budget.
+        let disclosure = try #require(toggleable.upcomingDisclosure)
+        (disclosure.view as? MenuDisclosureItemView)?.toggle()
+        #expect(scrollItem.menu == nil && !h.menu.items.contains { $0.view is UpcomingScrollMenuItemView })
+        (disclosure.view as? MenuDisclosureItemView)?.toggle()
+        #expect(h.menu.items.contains { $0.view is UpcomingScrollMenuItemView } && h.menu.size.height <= scrollMaxHeight)
+
+        // Very tight budget (< minViewportHeight below Today + disclosure) omits Upcoming while keeping Today + footer visible.
+        let veryTight = todayOnlyHeight + StatusItemController.screenMargin + 50
+        StatusItemController.fitEventItems(parts: nativeParts, in: h.menu, before: h.settingsItem, separator: h.eventsEndSeparator, session: h.session, availableHeight: veryTight)
+        #expect(h.menu.size.height <= veryTight - StatusItemController.screenMargin)
+        #expect(!h.menu.items.contains { $0.view is UpcomingScrollMenuItemView })
+        #expect(nativeParts.upcomingDisclosure.map { dis in !h.menu.items.contains { $0 === dis } } ?? true)
+        #expect(h.menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today 12" })
+        expectFooter(in: h.menu)
+
+        // Tighter still trims Today rows into "N more events" submenu.
+        let collapsed = try buildParts(expanded: false)
+        h.session.replace(with: collapsed.items(limit: 1, includeUpcomingSection: false), in: h.menu, before: h.settingsItem, separator: h.eventsEndSeparator)
+        let trimToday = h.menu.size.height + StatusItemController.screenMargin + 2
+        StatusItemController.fitEventItems(parts: collapsed, in: h.menu, before: h.settingsItem, separator: h.eventsEndSeparator, session: h.session, availableHeight: trimToday)
+        #expect(h.menu.size.height <= trimToday - StatusItemController.screenMargin)
         #expect(h.menu.items.contains { ($0.representedObject as? CalendarEvent)?.title == "Today 10" } && h.menu.items.contains { $0.submenu != nil })
+        expectFooter(in: h.menu)
     }
 
     @Test func earlierExpansionTightBudgetAndRememberedReservationNeverOverflowFooter() throws {
@@ -326,6 +350,33 @@ import Testing
             #expect(StatusItemController.dispatchTrackingDecision(dec, event: ev, highlightedItem: upcomingItem, sendToCalendar: { _ in Issue.record("Unexpected") }) == nil)
         }
         #expect(opened == [future, future])
+
+        // Scroll container key routing: Down/Up step inside, boundaries pass through, Return/Enter open selected event.
+        var scrollOpened: [CalendarEvent] = []
+        let secondFuture = event(date(calendar, 2026, 11, 21, 13), date(calendar, 2026, 11, 21, 14), title: "Retro")
+        let sHeader = UpcomingDayHeaderView(full: "Tomorrow 21 Nov", emphasizedRange: nil, width: 294, isFirst: true)
+        let sRow1 = UpcomingEventMenuItemView(event: future, dayLabel: "Tomorrow", timeText: "10:00", namesCalendar: false, width: 294) { scrollOpened.append($0) }
+        let sRow2 = UpcomingEventMenuItemView(event: secondFuture, dayLabel: "Tomorrow", timeText: "13:00", namesCalendar: false, width: 294) { scrollOpened.append($0) }
+        let scroller = UpcomingScrollMenuItemView(groups: [(header: sHeader, rows: [sRow1, sRow2])], width: 294, viewportHeight: 48, minViewportHeight: 48)
+        let scrollItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        scrollItem.view = scroller
+        #expect(StatusItemController.highlightedItemKind(for: scrollItem) == .scrollContainer)
+
+        let downEv = try keyEvent("\u{F701}", keyCode: 125)
+        let upEv = try keyEvent("\u{F700}", keyCode: 126)
+        let retEv = try keyEvent("\r", keyCode: 36)
+        let enterEv = try keyEvent("\u{03}", keyCode: 76)
+        #expect(StatusItemController.dispatchTrackingDecision(.stepScroll(1), event: downEv, highlightedItem: scrollItem, sendToCalendar: { _ in }) == nil)
+        #expect(scroller.selectedIndex == 0)
+        #expect(StatusItemController.dispatchTrackingDecision(.stepScroll(1), event: downEv, highlightedItem: scrollItem, sendToCalendar: { _ in }) == nil)
+        #expect(scroller.selectedIndex == 1)
+        #expect(StatusItemController.dispatchTrackingDecision(.openEvent, event: retEv, highlightedItem: scrollItem, sendToCalendar: { _ in }) == nil)
+        #expect(StatusItemController.dispatchTrackingDecision(.openEvent, event: enterEv, highlightedItem: scrollItem, sendToCalendar: { _ in }) == nil)
+        #expect(scrollOpened == [secondFuture, secondFuture])
+        // Bottom and top boundaries pass back to NSMenu.
+        #expect(StatusItemController.dispatchTrackingDecision(.stepScroll(1), event: downEv, highlightedItem: scrollItem, sendToCalendar: { _ in }) === downEv)
+        scroller.selectBoundary(fromBottom: false)
+        #expect(StatusItemController.dispatchTrackingDecision(.stepScroll(-1), event: upEv, highlightedItem: scrollItem, sendToCalendar: { _ in }) === upEv)
         let space = try keyEvent(" ", keyCode: 49)
         #expect(StatusItemController.dispatchTrackingDecision(.passToMenu, event: space, highlightedItem: headerItem, sendToCalendar: { _ in }) === space)
 

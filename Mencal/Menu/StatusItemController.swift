@@ -275,7 +275,10 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
         guard menu === self.menu else { return }
-        agendaSession.updateHighlight(to: item)
+        let keyCode = NSApplication.shared.currentEvent?.type == .keyDown
+            ? NSApplication.shared.currentEvent?.keyCode
+            : nil
+        agendaSession.updateHighlight(to: item, triggerKeyCode: keyCode)
     }
 
     func menuDidClose(_ menu: NSMenu) {
@@ -522,20 +525,28 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         metrics: MenuHeightMetrics
     ) {
         let start = parts.rowsAreEvents ? parts.rows.count : 0
-        var upcomingRowsLimit = parts.totalUpcomingGroupRows
         var includeUpcoming = true
+        var upcomingIsScrollable = false
+
+        func registerLiveUpcomingExpanded(isTruncated: Bool) {
+            guard parts.isUpcomingExpanded,
+                  let upcomingDisclosure = parts.upcomingDisclosure
+            else { return }
+            let disclosureIndex = menu.index(of: upcomingDisclosure)
+            let sepIndex = menu.index(of: separator)
+            guard disclosureIndex >= 0, sepIndex > disclosureIndex + 1 else { return }
+            let liveItems = Array(menu.items[(disclosureIndex + 1)..<sepIndex])
+            session.registerExpanded(liveItems, for: upcomingDisclosure, isTruncated: isTruncated)
+        }
 
         guard let targetMax = maxHeight else {
             session.replace(
-                with: parts.items(limit: DayEventMenuItems.maxShownEvents, maxUpcomingRows: upcomingRowsLimit),
+                with: parts.items(limit: DayEventMenuItems.maxShownEvents),
                 in: menu,
                 before: anchor,
                 separator: separator
             )
-            if parts.isUpcomingExpanded, let upcomingDisclosure = parts.upcomingDisclosure {
-                let visible = parts.visibleUpcomingItems(maxRows: upcomingRowsLimit)
-                session.registerExpanded(visible, for: upcomingDisclosure)
-            }
+            registerLiveUpcomingExpanded(isTruncated: false)
             return
         }
 
@@ -543,10 +554,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             + (separator.menu === menu ? metrics.separatorHeight : 0)
         let fixedHeight = menu.size.height - currentAgendaHeight
 
-        func predictedFits(limit: Int, maxUpcomingRows: Int, includeUpcomingSection: Bool) -> Bool {
+        func predictedFits(limit: Int, includeUpcomingSection: Bool) -> Bool {
             let itemsHeight = parts.predictedHeight(
                 limit: limit,
-                maxUpcomingRows: maxUpcomingRows,
                 includeUpcomingSection: includeUpcomingSection,
                 metrics: metrics
             )
@@ -555,37 +565,45 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
 
         var todayLimit = DayEventMenuItems.maxShownEvents
+        var chosenOverride: [NSMenuItem]?
 
-        if !predictedFits(limit: todayLimit, maxUpcomingRows: upcomingRowsLimit, includeUpcomingSection: true) {
-            if parts.isUpcomingExpanded {
+        if !predictedFits(limit: todayLimit, includeUpcomingSection: true) {
+            if parts.isUpcomingExpanded,
+               let upcomingSeparator = parts.upcomingSeparator,
+               let upcomingDisclosure = parts.upcomingDisclosure,
+               let upcomingRows = parts.upcomingRows {
                 todayLimit = start
-                while upcomingRowsLimit > 0,
-                      !predictedFits(limit: start, maxUpcomingRows: upcomingRowsLimit, includeUpcomingSection: true) {
-                    upcomingRowsLimit -= 1
-                }
-                if !predictedFits(limit: start, maxUpcomingRows: upcomingRowsLimit, includeUpcomingSection: true) {
+                let baseWithoutUpcoming = fixedHeight
+                    + parts.predictedHeight(limit: start, includeUpcomingSection: false, metrics: metrics)
+                    + metrics.separatorHeight
+                let upcomingChromeHeight = metrics.separatorHeight + metrics.height(of: upcomingDisclosure)
+                let availableUpcomingBodyHeight = floor(targetMax - baseWithoutUpcoming - upcomingChromeHeight)
+                if let scrollItems = upcomingRows.scrollableItems?(availableUpcomingBodyHeight, metrics),
+                   !scrollItems.isEmpty {
+                    chosenOverride = parts.items(limit: start, includeUpcomingSection: false)
+                        + [upcomingSeparator, upcomingDisclosure]
+                        + scrollItems
+                    includeUpcoming = true
+                    upcomingIsScrollable = true
+                } else {
                     includeUpcoming = false
-                    upcomingRowsLimit = 0
                 }
             } else {
                 todayLimit = start
                 includeUpcoming = false
             }
 
-            if start > 0, !predictedFits(limit: todayLimit, maxUpcomingRows: upcomingRowsLimit, includeUpcomingSection: includeUpcoming) {
-                upcomingRowsLimit = 0
+            if !upcomingIsScrollable,
+               start > 0,
+               !predictedFits(limit: todayLimit, includeUpcomingSection: includeUpcoming) {
                 includeUpcoming = false
                 todayLimit = DayAgendaLogic.largestFittingCount(upTo: start) { candidate in
-                    predictedFits(limit: candidate, maxUpcomingRows: 0, includeUpcomingSection: false)
+                    predictedFits(limit: candidate, includeUpcomingSection: false)
                 }
             }
         }
 
-        let chosen = parts.items(
-            limit: todayLimit,
-            maxUpcomingRows: upcomingRowsLimit,
-            includeUpcomingSection: includeUpcoming
-        )
+        let chosen = chosenOverride ?? parts.items(limit: todayLimit, includeUpcomingSection: includeUpcoming)
         session.replace(with: chosen, in: menu, before: anchor, separator: separator)
 
         let limitHeight = hardMaxHeight ?? targetMax
@@ -593,15 +611,53 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             Self.log.notice(
                 "Agenda height \(menu.size.height, privacy: .public) exceeded budget \(limitHeight, privacy: .public) for \(chosen.count, privacy: .public) items; trimming to fit"
             )
-            if parts.isUpcomingExpanded, includeUpcoming {
-                while upcomingRowsLimit > 0, menu.size.height > limitHeight {
-                    guard session.popLastVisibleItem(in: menu, before: separator) != nil else { break }
-                    upcomingRowsLimit -= 1
+            if parts.isUpcomingExpanded,
+               includeUpcoming,
+               let upcomingDisclosure = parts.upcomingDisclosure,
+               let upcomingRows = parts.upcomingRows,
+               upcomingDisclosure.menu === menu {
+                let disclosureIndex = menu.index(of: upcomingDisclosure)
+                let sepIndex = menu.index(of: separator)
+                let liveBodyItems = (disclosureIndex >= 0 && sepIndex > disclosureIndex + 1)
+                    ? Array(menu.items[(disclosureIndex + 1)..<sepIndex])
+                    : []
+                if let scrollView = liveBodyItems.first?.view as? UpcomingScrollMenuItemView {
+                    let excess = ceil(menu.size.height - limitHeight)
+                    let adjusted = scrollView.viewportHeight - excess
+                    if adjusted >= scrollView.minViewportHeight {
+                        scrollView.setViewportHeight(adjusted)
+                    }
+                } else {
+                    let currentBodyHeight = metrics.height(of: liveBodyItems)
+                    let availableBody = floor(currentBodyHeight - ceil(menu.size.height - limitHeight))
+                    if let scrollItems = upcomingRows.scrollableItems?(availableBody, metrics), !scrollItems.isEmpty {
+                        if let firstBody = liveBodyItems.first {
+                            session.removeTrackedItems(startingAt: firstBody, before: separator, in: menu)
+                        }
+                        for item in scrollItems {
+                            session.insertItemInPlace(item, in: menu, before: separator)
+                        }
+                        upcomingIsScrollable = true
+                        if menu.size.height > limitHeight,
+                           let scrollView = scrollItems.first?.view as? UpcomingScrollMenuItemView {
+                            let excess = ceil(menu.size.height - limitHeight)
+                            let adjusted = scrollView.viewportHeight - excess
+                            if adjusted >= scrollView.minViewportHeight {
+                                scrollView.setViewportHeight(adjusted)
+                            }
+                        }
+                    }
                 }
-            }
-            if includeUpcoming, menu.size.height > limitHeight || (parts.isUpcomingExpanded && upcomingRowsLimit == 0) {
+                if menu.size.height > limitHeight {
+                    includeUpcoming = false
+                    upcomingIsScrollable = false
+                    if let upcomingSeparator = parts.upcomingSeparator, upcomingSeparator.menu === menu {
+                        session.removeTrackedItems(startingAt: upcomingSeparator, before: separator, in: menu)
+                    }
+                }
+            } else if includeUpcoming, menu.size.height > limitHeight {
                 includeUpcoming = false
-                upcomingRowsLimit = 0
+                upcomingIsScrollable = false
                 if let upcomingSeparator = parts.upcomingSeparator, upcomingSeparator.menu === menu {
                     session.removeTrackedItems(startingAt: upcomingSeparator, before: separator, in: menu)
                 }
@@ -639,17 +695,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             }
         }
 
-        if parts.isUpcomingExpanded,
-           includeUpcoming,
-           upcomingRowsLimit > 0,
-           let upcomingDisclosure = parts.upcomingDisclosure,
-           menu.index(of: upcomingDisclosure) >= 0 {
-            let visible = parts.visibleUpcomingItems(maxRows: upcomingRowsLimit)
-            session.registerExpanded(
-                visible,
-                for: upcomingDisclosure,
-                isTruncated: upcomingRowsLimit < parts.totalUpcomingGroupRows
-            )
+        if parts.isUpcomingExpanded, includeUpcoming {
+            registerLiveUpcomingExpanded(isTruncated: upcomingIsScrollable)
         }
     }
 
@@ -810,6 +857,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         switch item {
         case nil: .none
         case let item? where item.view is MenuDisclosureItemView: .disclosure
+        case let item? where item.view is UpcomingScrollMenuItemView: .scrollContainer
         case let item? where item.view is any MenuEventRowView: .eventRow
         case let item?: .nativeItem(hasSubmenu: item.hasSubmenu)
         }
@@ -826,7 +874,15 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             guard let disclosure = highlightedItem?.view as? MenuDisclosureItemView else { return event }
             disclosure.toggle()
             return nil
+        case .stepScroll(let delta):
+            guard let scroller = highlightedItem?.view as? UpcomingScrollMenuItemView,
+                  scroller.stepSelection(by: delta)
+            else { return event }
+            return nil
         case .openEvent:
+            if let scroller = highlightedItem?.view as? UpcomingScrollMenuItemView {
+                return scroller.activateSelectedEvent() ? nil : event
+            }
             guard let row = highlightedItem?.view as? any MenuEventRowView else { return event }
             row.openEvent()
             return nil

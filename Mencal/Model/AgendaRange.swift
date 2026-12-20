@@ -25,18 +25,24 @@ nonisolated extension PrefDefault {
     static let agendaRange = AgendaRangeMode.selectedDay
 }
 
-/// Automatic upcoming-week lookahead for quiet days: pulls up to 7 days after
-/// `selectedDay` when viewing today with at most 2 upcoming events,
-/// capping the combined inline count at 8 distinct events.
+/// Automatic upcoming-week lookahead for quiet days: pulls all distinct events up to 7 days
+/// after `selectedDay` when viewing today with at most 2 upcoming events.
 enum AgendaRange {
     nonisolated static let maxLookaheadDays = 7
     nonisolated static let maxTriggerUpcomingEvents = 2
-    nonisolated static let maxTotalUpcomingEvents = 8
 
     nonisolated struct UpcomingDayGroup: Equatable, Sendable, Identifiable {
         let day: Date
         let title: String
         let events: [CalendarEvent]
+        let beyondCap: Int
+
+        init(day: Date, title: String, events: [CalendarEvent], beyondCap: Int = 0) {
+            self.day = day
+            self.title = title
+            self.events = events
+            self.beyondCap = beyondCap
+        }
 
         var id: Date { day }
     }
@@ -115,8 +121,7 @@ enum AgendaRange {
     /// `mode == .upcomingWeek && selectedDay == today && selectedUpcomingCount <= 2`.
     /// Each occurrence is listed once: not at all if `eventsByDay[selectedDay]` already has it,
     /// otherwise under its first lookahead day, so a multi-day event isn't repeated on every day
-    /// it overlaps. Capped so `selectedUpcomingCount` plus grouped events is at most
-    /// `maxTotalEvents` (8).
+    /// it overlaps.
     static func upcomingGroups(
         mode: AgendaRangeMode,
         selectedDay: Date,
@@ -125,7 +130,6 @@ enum AgendaRange {
         eventsByDay: [Date: DayEvents],
         calendar: Calendar,
         maxDays: Int = maxLookaheadDays,
-        maxTotalEvents: Int = maxTotalUpcomingEvents,
         locale: Locale? = nil
     ) -> [UpcomingDayGroup] {
         upcomingGroups(
@@ -136,7 +140,6 @@ enum AgendaRange {
             eventsForDay: { eventsByDay[$0] },
             calendar: calendar,
             maxDays: maxDays,
-            maxTotalEvents: maxTotalEvents,
             locale: locale
         )
     }
@@ -149,7 +152,6 @@ enum AgendaRange {
         eventsForDay: (Date) -> DayEvents?,
         calendar: Calendar,
         maxDays: Int = maxLookaheadDays,
-        maxTotalEvents: Int = maxTotalUpcomingEvents,
         locale: Locale? = nil
     ) -> [UpcomingDayGroup] {
         guard shouldLookAhead(
@@ -161,16 +163,14 @@ enum AgendaRange {
             return []
         }
 
-        var remaining = max(maxTotalEvents - max(selectedUpcomingCount, 0), 0)
-        guard remaining > 0 else { return [] }
-
         var seen = Set((eventsForDay(selectedDay)?.events ?? []).map(OccurrenceKey.init))
         var groups: [UpcomingDayGroup] = []
         for day in windowDays(after: selectedDay, count: maxDays, calendar: calendar) {
             guard let dayEvents = eventsForDay(day) else { continue }
-            let taken = Array(dayEvents.events.filter { !seen.contains(OccurrenceKey($0)) }.prefix(remaining))
-            // Empty when every event here was already listed.
-            guard !taken.isEmpty else { continue }
+            let taken = dayEvents.events.filter { !seen.contains(OccurrenceKey($0)) }
+            let dayBeyondCap = max(dayEvents.count - dayEvents.events.count, 0)
+            // Empty when every event here was already listed and nothing sits past the per-day cap.
+            guard !taken.isEmpty || dayBeyondCap > 0 else { continue }
             seen.formUnion(taken.map(OccurrenceKey.init))
             let title = DayAgendaLogic.dayHeaderTitle(
                 for: day,
@@ -178,9 +178,7 @@ enum AgendaRange {
                 calendar: calendar,
                 locale: locale
             )
-            groups.append(UpcomingDayGroup(day: day, title: title, events: taken))
-            remaining -= taken.count
-            if remaining == 0 { break }
+            groups.append(UpcomingDayGroup(day: day, title: title, events: taken, beyondCap: dayBeyondCap))
         }
         return groups
     }
