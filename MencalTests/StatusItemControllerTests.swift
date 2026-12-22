@@ -16,6 +16,7 @@ import Testing
         let settingsItem: NSMenuItem
         let eventsEndSeparator: NSMenuItem
         let openItem: NSMenuItem
+        let newEventItem: NSMenuItem
         let target: Target
         let session = MenuAgendaSession()
         let dummySelector = NSSelectorFromString("description")
@@ -31,23 +32,32 @@ import Testing
         let settingsItem = NSMenuItem()
         let eventsEndSeparator = NSMenuItem.separator()
         let openItem = NSMenuItem()
+        let newEventItem = NSMenuItem()
         let target = Target()
         StatusItemController.addFixedItems(
-            to: menu, calendarItem: calendarItem, settingsItem: settingsItem, openItem: openItem, target: target
+            to: menu, calendarItem: calendarItem, settingsItem: settingsItem, openItem: openItem, newEventItem: newEventItem, target: target
         )
         return MenuHarness(
             menu: menu, calendarItem: calendarItem, settingsItem: settingsItem,
-            eventsEndSeparator: eventsEndSeparator, openItem: openItem, target: target
+            eventsEndSeparator: eventsEndSeparator, openItem: openItem, newEventItem: newEventItem, target: target
         )
     }
 
     private func expectFooter(in menu: NSMenu, sourceLocation: SourceLocation = #_sourceLocation) {
-        let footer = Array(menu.items.suffix(4))
-        #expect(footer.count == 4, sourceLocation: sourceLocation)
+        let footer = Array(menu.items.suffix(5))
+        #expect(footer.count == 5, sourceLocation: sourceLocation)
         #expect(footer[0].title == String(localized: "Settings…") && footer[0].keyEquivalent == ",", sourceLocation: sourceLocation)
-        #expect(footer[1].title == String(localized: "Open Calendar") && footer[1].keyEquivalent == "", sourceLocation: sourceLocation)
-        #expect(footer[2].isSeparatorItem, sourceLocation: sourceLocation)
-        #expect(footer[3].title == String(localized: "Quit") && footer[3].keyEquivalent == "q", sourceLocation: sourceLocation)
+        #expect(footer[1].title == String(localized: "Open Calendar") && footer[1].keyEquivalent == "" && footer[1].keyEquivalentModifierMask == [] && !footer[1].isAlternate, sourceLocation: sourceLocation)
+        #expect(
+            footer[2].title == String(localized: "New Event…")
+                && footer[2].keyEquivalent == ""
+                && footer[2].isAlternate
+                && footer[2].keyEquivalentModifierMask == [.option]
+                && footer[2].action.map(NSStringFromSelector) == "newEventOnSelectedDay",
+            sourceLocation: sourceLocation
+        )
+        #expect(footer[3].isSeparatorItem, sourceLocation: sourceLocation)
+        #expect(footer[4].title == String(localized: "Quit") && footer[4].keyEquivalent == "q", sourceLocation: sourceLocation)
         #expect(menu.items.allSatisfy { !$0.isHidden }, sourceLocation: sourceLocation)
     }
 
@@ -149,15 +159,15 @@ import Testing
         }
 
         let harness = makeMenuHarness()
-        #expect(harness.menu.items.count == 6 && harness.menu.items[0] === harness.calendarItem && harness.menu.items[2] === harness.settingsItem)
+        #expect(harness.menu.items.count == 7 && harness.menu.items[0] === harness.calendarItem && harness.menu.items[2] === harness.settingsItem)
         #expect(harness.settingsItem.action == #selector(AppDelegate.showSettings(_:)) && harness.settingsItem.keyEquivalentModifierMask == .command)
-        #expect(harness.menu.items[5].action == #selector(NSApplication.terminate(_:)))
+        #expect(harness.menu.items[6].action == #selector(NSApplication.terminate(_:)))
         expectFooter(in: harness.menu)
     }
 
     @Test func matchingKeyEquivalentItemMatchesCommandCommaAndCommandQOnly() throws {
         let h = makeMenuHarness()
-        let quitItem = h.menu.items[5]
+        let quitItem = h.menu.items[6]
         #expect(StatusItemController.matchingKeyEquivalentItem(in: h.menu, for: try keyEvent(",", modifiers: .command, keyCode: 43)) === h.settingsItem)
         #expect(StatusItemController.matchingKeyEquivalentItem(in: h.menu, for: try keyEvent("q", modifiers: .command, keyCode: 12)) === quitItem)
         #expect(StatusItemController.matchingKeyEquivalentItem(in: h.menu, for: try keyEvent("Q", modifiers: [.command, .capsLock], keyCode: 12)) === quitItem)

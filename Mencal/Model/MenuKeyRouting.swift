@@ -72,7 +72,7 @@ nonisolated enum MenuKeyRouting {
 
         if highlighted != .none {
             switch key {
-            case .returnKey, .upArrow, .downArrow, .escape:
+            case .returnKey, .optionReturnKey, .upArrow, .downArrow, .escape:
                 return .passToMenu
             case .leftArrow, .rightArrow, .character:
                 if case .nativeItem(hasSubmenu: true) = highlighted {

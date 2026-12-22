@@ -11,7 +11,7 @@
 
 - **Region-aware layout:** First weekday (overridable in Settings), numerals, and week numbers follow your region.
 - **Markers & dots:** Today and the selected day match Calendar.app; up to 3 colored dots beneath a day indicate calendars with events.
-- **Zoom & navigation:** Click the month title to zoom out to months, years, and decades. Swipe horizontally or scroll to step; double-click a day to open it in your calendar app.
+- **Zoom & navigation:** Click the month title to zoom out to months, years, and decades. Swipe horizontally or scroll to step; double-click a day to open it in Day view in Apple's Calendar (or open your chosen calendar app), or Option-double-click a day to start a new event there.
 
 ## Day Agenda
 
@@ -23,12 +23,12 @@
 
 ## Keyboard Navigation & Global Shortcut
 
-- **Calendar keyboard navigation (off by default):** Enable *Navigate calendar with keyboard* in **Settings › General** to move with arrow keys, jump to Today (`T`), step months/years/decades (`[`/`]`), and open the selected day (`Return`). `Esc` closes the menu; `Ctrl+F8` enters the menu bar via `NSMenu`.
+- **Calendar keyboard navigation (off by default):** Enable *Navigate calendar with keyboard* in **Settings › General** to move with arrow keys, jump to Today (`T`), step months/years/decades (`[`/`]`), open the selected day (`Return`), or start a new event on the selected day (`⌥Return`). `Esc` closes the menu; `Ctrl+F8` enters the menu bar via `NSMenu`.
 - **Global shortcut (off by default):** Uses Carbon `RegisterEventHotKey` without requiring Accessibility permission and is blocked while the screen is locked.
 
 ## Calendar App & Settings
 
-- **Read-only integration:** Mencal never creates, modifies, or deletes events. Selecting an event or day deep-links into Apple's Calendar, or opens another chosen calendar app directly.
+- **Read-only integration:** Mencal never creates, modifies, or deletes events. Selecting an event or day deep-links into Apple's Calendar (opening a day in Day view), or opens another chosen calendar app directly. Option-double-clicking a day, pressing `⌥Return` with keyboard navigation, or holding Option on *Open Calendar* hands a temporary `.ics` template to Apple's Calendar or any `.ics`-capable default calendar app to start a new event while keeping Mencal strictly read-only.
 - **Settings & background behavior:** Runs without a Dock icon (`LSUIElement`); open Settings from the menu or by reopening Mencal in Finder/Spotlight. In-memory caches and cached view snapshots clear automatically on screen lock.
 
 <p align="center">

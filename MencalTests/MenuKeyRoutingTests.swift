@@ -244,6 +244,42 @@ import Testing
             zoom: .month,
             isRightToLeft: false
         ) == .sendToCalendar(.returnKey))
+
+        // Option-Return creates a new event when unhighlighted in month zoom,
+        // and passes through when an item is highlighted or calendar keyboard nav is disabled.
+        #expect(MenuKeyRouting.decide(
+            keyCode: 36,
+            characters: "\r",
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            highlighted: .none,
+            calendarKeyboardEnabled: true,
+            zoom: .month,
+            isRightToLeft: false
+        ) == .sendToCalendar(.optionReturnKey))
+        #expect(MenuKeyRouting.decide(
+            keyCode: 36,
+            characters: "\r",
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            highlighted: .nativeItem(hasSubmenu: false),
+            calendarKeyboardEnabled: true,
+            zoom: .month,
+            isRightToLeft: false
+        ) == .passToMenu)
+        #expect(MenuKeyRouting.decide(
+            keyCode: 36,
+            characters: "\r",
+            hasCommand: false,
+            hasControl: false,
+            hasOption: true,
+            highlighted: .none,
+            calendarKeyboardEnabled: false,
+            zoom: .month,
+            isRightToLeft: false
+        ) == .passToMenu)
     }
 
     @Test func scrollContainerRoutesVerticalArrowsAndReturnAndPreservesModifiersAndHorizontalKeys() {

@@ -8,6 +8,7 @@ nonisolated enum CalendarKey: Equatable, Hashable, Sendable {
     case upArrow
     case downArrow
     case returnKey
+    case optionReturnKey
     case escape
     case character(String)
 
@@ -21,7 +22,8 @@ nonisolated enum CalendarKey: Equatable, Hashable, Sendable {
     private static let upArrowKeyCode: UInt16 = 126
 
     /// Translates a macOS virtual key code and character payload into a `CalendarKey`.
-    /// Shortcuts carrying Command, Control, or Option are ignored so system and menu commands pass through.
+    /// Shortcuts carrying Command or Control are ignored so system and menu commands pass through.
+    /// Option-Return maps to `.optionReturnKey`, and Option-`[`/`]` remain supported for non-US layouts.
     static func from(
         keyCode: UInt16,
         characters: String?,
@@ -34,6 +36,9 @@ nonisolated enum CalendarKey: Equatable, Hashable, Sendable {
         _ = hasShift
 
         if hasOption {
+            if keyCode == returnKeyCode || keyCode == keypadEnterKeyCode {
+                return .optionReturnKey
+            }
             guard let characters, !characters.isEmpty else { return nil }
             let normalized = characters.lowercased()
             guard normalized == "[" || normalized == "]" else { return nil }
@@ -67,6 +72,8 @@ nonisolated enum CalendarKeyAction: Equatable, Hashable, Sendable {
     case jumpToToday
     /// Opens the selected day in the user's calendar app.
     case openSelected
+    /// Starts a new event on the selected day in the user's calendar app.
+    case newEventSelected
     /// Closes the calendar menu.
     case dismiss
 }
@@ -94,6 +101,8 @@ nonisolated enum CalendarKeyboard {
             return .dismiss
         case .returnKey:
             return zoom == .month ? .openSelected : nil
+        case .optionReturnKey:
+            return zoom == .month ? .newEventSelected : nil
         case .leftArrow:
             return zoom == .month ? .moveDay(-horizontalStep) : .stepPeriod(-horizontalStep)
         case .rightArrow:

@@ -36,10 +36,11 @@ import Testing
     @Test func allowsOptionBracketsForNonUSLayoutsWhileRejectingOtherOptionKeys() {
         #expect(CalendarKey.from(keyCode: 23, characters: "[", hasOption: true) == .character("["))
         #expect(CalendarKey.from(keyCode: 25, characters: "]", hasOption: true) == .character("]"))
+        #expect(CalendarKey.from(keyCode: 36, characters: "\r", hasOption: true) == .optionReturnKey)
+        #expect(CalendarKey.from(keyCode: 76, characters: "\u{03}", hasOption: true) == .optionReturnKey)
         #expect(CalendarKey.from(keyCode: 17, characters: "t", hasOption: true) == nil)
         #expect(CalendarKey.from(keyCode: 123, characters: "", hasOption: true) == nil)
         #expect(CalendarKey.from(keyCode: 53, characters: "\u{1b}", hasOption: true) == nil)
-        #expect(CalendarKey.from(keyCode: 36, characters: "\r", hasOption: true) == nil)
     }
 
     @Test func ignoresEmptyControlAndFunctionCharacters() {
@@ -59,6 +60,7 @@ import Testing
         #expect(CalendarKeyboard.action(for: .upArrow, zoom: .month) == .moveDay(-7))
         #expect(CalendarKeyboard.action(for: .downArrow, zoom: .month) == .moveDay(7))
         #expect(CalendarKeyboard.action(for: .returnKey, zoom: .month) == .openSelected)
+        #expect(CalendarKeyboard.action(for: .optionReturnKey, zoom: .month) == .newEventSelected)
         #expect(CalendarKeyboard.action(for: .escape, zoom: .month) == .dismiss)
         #expect(CalendarKeyboard.action(for: .character("t"), zoom: .month) == .jumpToToday)
         #expect(CalendarKeyboard.action(for: .character("T"), zoom: .month) == .jumpToToday)
@@ -74,6 +76,7 @@ import Testing
         #expect(CalendarKeyboard.action(for: .upArrow, zoom: zoom) == nil)
         #expect(CalendarKeyboard.action(for: .downArrow, zoom: zoom) == nil)
         #expect(CalendarKeyboard.action(for: .returnKey, zoom: zoom) == nil)
+        #expect(CalendarKeyboard.action(for: .optionReturnKey, zoom: zoom) == nil)
         #expect(CalendarKeyboard.action(for: .escape, zoom: zoom) == .dismiss)
         #expect(CalendarKeyboard.action(for: .character("t"), zoom: zoom) == .jumpToToday)
         #expect(CalendarKeyboard.action(for: .character("["), zoom: zoom) == .stepPeriod(-1))
@@ -207,6 +210,7 @@ import Testing
         #expect(CalendarKeyboard.action(for: .leftArrow, zoom: .month, isEnabled: false) == nil)
         #expect(CalendarKeyboard.action(for: .rightArrow, zoom: .month, isEnabled: false) == nil)
         #expect(CalendarKeyboard.action(for: .returnKey, zoom: .month, isEnabled: false) == nil)
+        #expect(CalendarKeyboard.action(for: .optionReturnKey, zoom: .month, isEnabled: false) == nil)
         #expect(CalendarKeyboard.action(for: .character("t"), zoom: .month, isEnabled: false) == nil)
         #expect(CalendarKeyboard.action(for: .character("["), zoom: .year, isEnabled: false) == nil)
         #expect(CalendarKeyboard.action(for: .escape, zoom: .month, isEnabled: false) == .dismiss)

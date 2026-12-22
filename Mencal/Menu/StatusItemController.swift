@@ -26,6 +26,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let calendarItem = NSMenuItem()
     private let settingsItem = NSMenuItem()
     private let openItem = NSMenuItem()
+    private let newEventItem = NSMenuItem()
     private let agendaSession = MenuAgendaSession()
     private let eventsEndSeparator = NSMenuItem.separator()
     /// Kept so syncs that change nothing visible preserve hover, open submenus, and disclosures.
@@ -168,6 +169,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             calendarItem: calendarItem,
             settingsItem: settingsItem,
             openItem: openItem,
+            newEventItem: newEventItem,
             target: self
         )
     }
@@ -177,6 +179,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         calendarItem: NSMenuItem,
         settingsItem: NSMenuItem,
         openItem: NSMenuItem,
+        newEventItem: NSMenuItem = NSMenuItem(),
         target: AnyObject
     ) {
         menu.addItem(calendarItem)
@@ -194,7 +197,17 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         openItem.title = String(localized: "Open Calendar")
         openItem.action = #selector(StatusItemController.openCalendar)
         openItem.target = target
+        openItem.keyEquivalent = ""
+        openItem.keyEquivalentModifierMask = []
         menu.addItem(openItem)
+
+        newEventItem.title = String(localized: "New Event…")
+        newEventItem.action = #selector(StatusItemController.newEventOnSelectedDay)
+        newEventItem.target = target
+        newEventItem.keyEquivalent = ""
+        newEventItem.keyEquivalentModifierMask = [.option]
+        newEventItem.isAlternate = true
+        menu.addItem(newEventItem)
 
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(
@@ -331,12 +344,21 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         time(.calendarApp) {
             let app = cachedCalendarApp ?? .appleCalendar
             openingApp = app
-            openItem.title = TextFitter(menuWidth: defaultMenuWidth).topLevelTitle(app.openTitle)
+            updateCalendarActionMenuItems()
             refreshCalendarApp(updateOpenMenu: true)
         }
         let view = time(.hostingView) {
             let dismiss = DismissMenuAction { [weak self] in self?.menu.cancelTracking() }
             let showDay = ShowDayEventsAction { [weak self] in self?.showEvents(for: $0) }
+            let openDay = OpenDayAction { [weak self] day in
+                guard let self else { return }
+                (self.openingApp ?? self.cachedCalendarApp ?? .current(defaults: self.defaults)).show(day: day)
+            }
+            let newEventOnDay = NewEventOnDayAction { [weak self] day in
+                guard let self else { return }
+                let timeZone = self.selection?.calendar.timeZone ?? .autoupdatingCurrent
+                (self.openingApp ?? self.cachedCalendarApp ?? .current(defaults: self.defaults)).newEvent(on: day, timeZone: timeZone)
+            }
             let gestures = CalendarGestures()
             let keyBridge = CalendarKeyBridge()
             self.keyBridge = keyBridge
@@ -348,6 +370,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
                 .environment(keyBridge)
                 .environment(\.dismissMenu, dismiss)
                 .environment(\.showDayEvents, showDay)
+                .environment(\.openDay, openDay)
+                .environment(\.newEventOnDay, newEventOnDay)
             let view = CalendarHostingView(rootView: rootView)
             view.gestures = gestures
             return view
@@ -414,8 +438,22 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         }
     }
 
+    private func updateCalendarActionMenuItems() {
+        let app = openingApp ?? cachedCalendarApp ?? .appleCalendar
+        let fitter = TextFitter(menuWidth: selection?.width ?? defaultMenuWidth)
+        openItem.title = fitter.topLevelTitle(app.openTitle)
+        let title = selection.map { app.newEventTitle(for: $0.day, today: $0.today, calendar: $0.calendar) } ?? app.newEventTitle
+        newEventItem.title = fitter.topLevelTitle(title)
+    }
+
     @objc private func openCalendar() {
         (openingApp ?? cachedCalendarApp ?? .current(defaults: defaults)).open()
+    }
+
+    @objc private func newEventOnSelectedDay() {
+        let timeZone = selection?.calendar.timeZone ?? .autoupdatingCurrent
+        let day = selection?.day ?? Calendar.autoupdatingCurrent.startOfDay(for: ticker.now)
+        (openingApp ?? cachedCalendarApp ?? .current(defaults: defaults)).newEvent(on: day, timeZone: timeZone)
     }
 
     private func refreshCalendarApp(updateOpenMenu: Bool = false) {
@@ -430,7 +468,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             self.cachedCalendarApp = app
             if updateOpenMenu, self.opening.isPrepared || self.opening.isTracking {
                 self.openingApp = app
-                self.openItem.title = TextFitter(menuWidth: self.defaultMenuWidth).topLevelTitle(app.openTitle)
+                self.updateCalendarActionMenuItems()
             }
         }
     }
@@ -440,6 +478,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func showEvents(for selection: DaySelection) {
         if let current = self.selection, current.showsSameItems(as: selection) { return }
         self.selection = selection
+        updateCalendarActionMenuItems()
         guard !isPreparing else { return }
         fitEventItems()
     }

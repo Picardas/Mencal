@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// A six-week month grid. Weekday symbols, numerals and week numbers come
@@ -133,6 +134,7 @@ struct MonthGrid: View {
 private struct DayCell: View, Equatable {
     @Environment(\.dismissMenu) private var dismissMenu
     @Environment(\.openDay) private var openDay
+    @Environment(\.newEventOnDay) private var newEventOnDay
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let day: Date
     let calendar: Calendar
@@ -216,8 +218,18 @@ private struct DayCell: View, Equatable {
         // back to a stale highlight.
         .onChange(of: allowsHover) { isHovering = false }
         .simultaneousGesture(TapGesture(count: 2).onEnded {
+            let optionHeld: Bool
+            if let event = NSApplication.shared.currentEvent, event.type == .leftMouseUp {
+                optionHeld = event.modifierFlags.contains(.option)
+            } else {
+                optionHeld = NSEvent.modifierFlags.contains(.option)
+            }
             dismissMenu()
-            openDay(day)
+            if optionHeld {
+                newEventOnDay(day)
+            } else {
+                openDay(day)
+            }
         })
         .accessibilityLabel(accessibilityLabel)
         .accessibilityValue(eventCount == 0 ? Text(verbatim: "") : Text("\(eventCount) events"))

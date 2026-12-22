@@ -33,6 +33,7 @@ import Testing
         var published: [DaySelection] = []
         var dismissedCount = 0
         var openedDays: [Date] = []
+        var newEventDays: [Date] = []
 
         init(view: NSView, gestures: CalendarGestures, keyBridge: CalendarKeyBridge) {
             self.view = view
@@ -92,6 +93,7 @@ import Testing
             .environment(\.showDayEvents, ShowDayEventsAction { kept?.published.append($0) })
             .environment(\.dismissMenu, DismissMenuAction { kept?.dismissedCount += 1 })
             .environment(\.openDay, OpenDayAction { kept?.openedDays.append($0) })
+            .environment(\.newEventOnDay, NewEventOnDayAction { kept?.newEventDays.append($0) })
             .defaultAppStorage(defaults))
         kept = Kept(view: view, gestures: gestures, keyBridge: keyBridge)
         view.layoutSubtreeIfNeeded()
@@ -386,10 +388,10 @@ import Testing
             let clock = Clock(date(region, 2026, 11, 20, 10))
             let kept = openKept(ticker: ticker(clock), defaults: defaults)
 
-            for key: CalendarKey in [.rightArrow, .leftArrow, .upArrow, .downArrow, .character("t"), .character("["), .character("]"), .returnKey] {
+            for key: CalendarKey in [.rightArrow, .leftArrow, .upArrow, .downArrow, .character("t"), .character("["), .character("]"), .returnKey, .optionReturnKey] {
                 kept.press(key)
             }
-            #expect(kept.published.last?.day == date(region, 2026, 11, 20) && kept.openedDays.isEmpty && kept.dismissedCount == 0)
+            #expect(kept.published.last?.day == date(region, 2026, 11, 20) && kept.openedDays.isEmpty && kept.newEventDays.isEmpty && kept.dismissedCount == 0)
             kept.press(.escape)
             #expect(kept.dismissedCount == 1)
 
@@ -406,7 +408,9 @@ import Testing
             kept.press(.character("t"))
             #expect(kept.published.last?.day == date(region, 2026, 11, 20))
             kept.press(.returnKey)
-            #expect(kept.dismissedCount == 2 && kept.openedDays == [date(region, 2026, 11, 20)])
+            #expect(kept.dismissedCount == 2 && kept.openedDays == [date(region, 2026, 11, 20)] && kept.newEventDays.isEmpty)
+            kept.press(.optionReturnKey)
+            #expect(kept.dismissedCount == 3 && kept.openedDays == [date(region, 2026, 11, 20)] && kept.newEventDays == [date(region, 2026, 11, 20)])
 
             defaults.set(false, forKey: PrefKey.calendarKeyboardNavigation)
             kept.press(.rightArrow)

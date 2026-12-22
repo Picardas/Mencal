@@ -177,13 +177,317 @@ import Testing
 
     // MARK: - The day link
 
-    @Test func dayLinkUsesReferenceDateSecondsAndRejectsNonFiniteDates() throws {
-        #expect(try #require(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: 0))).absoluteString == "calshow:0")
-        #expect(try #require(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: 816_912_000.75))).absoluteString == "calshow:816912000")
-        #expect(try #require(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: -86_400))).absoluteString == "calshow:-86400")
+    @Test func dayLinkFormatsUTCGregorianDateAndRejectsInvalidDates() throws {
+        #expect(try #require(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: 0))).absoluteString
+            == "ical://date/2001-01-01_00-00-00?method=show&view=day")
+        #expect(try #require(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: 816_912_000.75))).absoluteString
+            == "ical://date/2026-11-21_00-00-00?method=show&view=day")
+        #expect(try #require(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: -86_400))).absoluteString
+            == "ical://date/2000-12-31_00-00-00?method=show&view=day")
         #expect(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: .nan)) == nil)
         #expect(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: .infinity)) == nil)
         #expect(CalendarApp.dayLink(for: Date(timeIntervalSinceReferenceDate: -.infinity)) == nil)
+
+        let gmt = gregorian("GMT")
+        let yearZero = try #require(gmt.date(from: DateComponents(era: 0, year: 1, month: 12, day: 31)))
+        let yearTenThousand = try #require(gmt.date(from: DateComponents(era: 1, year: 10_000, month: 1, day: 1)))
+        #expect(CalendarApp.dayLink(for: yearZero) == nil)
+        #expect(CalendarApp.dayLink(for: yearTenThousand) == nil)
+    }
+
+    @Test(arguments: [
+        ("Asia/Tokyo", 2026, 12, 2),
+        ("Pacific/Auckland", 2026, 12, 2),
+        ("Europe/Berlin", 2026, 12, 2),
+        ("Europe/London", 2026, 12, 2),
+        ("Europe/London", 2027, 7, 15),
+        ("America/New_York", 2026, 12, 2),
+        ("America/Santiago", 2026, 9, 6),
+        ("Pacific/Pago_Pago", 2026, 12, 2),
+    ])
+    func dayLinkRoundTripsAsCalendarAppExpects(zone: String, year: Int, month: Int, dayOfMonth: Int) throws {
+        let calendar = gregorian(zone)
+        let localDay = calendar.startOfDay(for: date(calendar, year, month, dayOfMonth))
+        let link = try #require(CalendarApp.dayLink(for: localDay))
+        #expect(link.scheme == "ical")
+        #expect(link.host() == "date")
+        #expect(link.query() == "method=show&view=day")
+
+        let stamp = link.path().trimmingPrefix("/")
+        let parser = DateFormatter()
+        parser.dateFormat = "yyyy-MM-dd_HH-mm-ss"
+        parser.timeZone = TimeZone(secondsFromGMT: 0)
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        let parsed = try #require(parser.date(from: String(stamp)))
+        #expect(parsed == localDay)
+        #expect(calendar.isDate(parsed, inSameDayAs: localDay))
+    }
+
+    // MARK: - New event ICS template
+
+    @Test func newEventICSUsesStrictCRLFAndNoInvitationFields() throws {
+        let utc = gregorian("GMT")
+        let day = date(utc, 2026, 11, 21)
+        let now = date(utc, 2026, 11, 21, 9, 30).addingTimeInterval(45)
+        let ics = try #require(CalendarApp.newEventICS(
+            for: day,
+            timeZone: utc.timeZone,
+            uid: "TEST-UID-1",
+            now: now,
+            title: "New Event"
+        ))
+
+        #expect(ics.hasSuffix("\r\n"))
+        let withoutCRLF = ics.replacingOccurrences(of: "\r\n", with: "")
+        #expect(!withoutCRLF.contains("\n"))
+        #expect(!withoutCRLF.contains("\r"))
+
+        let lines = ics.components(separatedBy: "\r\n").dropLast()
+        #expect(Array(lines) == [
+            "BEGIN:VCALENDAR",
+            "VERSION:2.0",
+            "PRODID:-//Picardas//Mencal//EN",
+            "BEGIN:VEVENT",
+            "UID:TEST-UID-1@mencal.local",
+            "DTSTAMP:20261121T093045Z",
+            "DTSTART;VALUE=DATE:20261121",
+            "DTEND;VALUE=DATE:20261122",
+            "SUMMARY:New Event",
+            "END:VEVENT",
+            "END:VCALENDAR",
+        ])
+        #expect(!lines.contains { $0.hasPrefix("METHOD:") })
+        #expect(!lines.contains { $0.hasPrefix("ORGANIZER:") || $0.hasPrefix("ORGANIZER;") })
+        #expect(!lines.contains { $0.hasPrefix("ATTENDEE:") || $0.hasPrefix("ATTENDEE;") })
+    }
+
+    @Test(arguments: [
+        ("GMT", 2026, 1, 31, "20260131", "20260201"),
+        ("GMT", 2026, 12, 31, "20261231", "20270101"),
+        ("GMT", 2028, 2, 28, "20280228", "20280229"),
+        ("GMT", 2028, 2, 29, "20280229", "20280301"),
+        ("Asia/Tokyo", 2026, 12, 2, "20261202", "20261203"),
+        ("Pacific/Auckland", 2026, 12, 2, "20261202", "20261203"),
+        ("America/New_York", 2026, 12, 2, "20261202", "20261203"),
+        ("Pacific/Pago_Pago", 2026, 12, 2, "20261202", "20261203"),
+        ("America/Santiago", 2026, 9, 6, "20260906", "20260907"),
+    ])
+    func newEventICSDatesHandleBoundariesTimeZonesAndDST(
+        zone: String,
+        year: Int,
+        month: Int,
+        dayOfMonth: Int,
+        expectedStart: String,
+        expectedEnd: String
+    ) throws {
+        let calendar = gregorian(zone)
+        let localDay = calendar.startOfDay(for: date(calendar, year, month, dayOfMonth))
+        let ics = try #require(CalendarApp.newEventICS(for: localDay, timeZone: calendar.timeZone, uid: "u", now: localDay))
+        let lines = ics.components(separatedBy: "\r\n")
+        #expect(lines.contains("DTSTART;VALUE=DATE:\(expectedStart)"))
+        #expect(lines.contains("DTEND;VALUE=DATE:\(expectedEnd)"))
+    }
+
+    @Test func newEventICSEscapesSummaryAndSanitizesUID() throws {
+        let utc = gregorian("GMT")
+        let day = date(utc, 2026, 5, 10)
+        let ics = try #require(CalendarApp.newEventICS(
+            for: day,
+            timeZone: utc.timeZone,
+            uid: "bad\r\nUID\t\u{0007}\u{007F}\u{200B}123",
+            now: day,
+            title: "Plan\\Review, Part 1; Next\r\nLine\nEnd"
+        ))
+        let lines = ics.components(separatedBy: "\r\n")
+        #expect(lines.contains("UID:badUID123@mencal.local"))
+        #expect(lines.contains("SUMMARY:Plan\\\\Review\\, Part 1\\; Next Line End"))
+
+        let emptyUIDICS = try #require(CalendarApp.newEventICS(
+            for: day,
+            timeZone: utc.timeZone,
+            uid: "\r\n\u{0000}\u{200B}",
+            now: day,
+            title: "New Event"
+        ))
+        let uidLine = try #require(emptyUIDICS.components(separatedBy: "\r\n").first { $0.hasPrefix("UID:") })
+        let uidValue = String(uidLine.dropFirst("UID:".count))
+        #expect(uidValue.hasSuffix("@mencal.local"))
+        #expect(uidValue.count > "@mencal.local".count)
+    }
+
+    @Test func newEventICSRejectsInvalidDates() throws {
+        let utc = gregorian("GMT")
+        let valid = date(utc, 2026, 11, 21)
+        #expect(CalendarApp.newEventICS(for: Date(timeIntervalSinceReferenceDate: .nan), timeZone: utc.timeZone, now: valid) == nil)
+        #expect(CalendarApp.newEventICS(for: Date(timeIntervalSinceReferenceDate: .infinity), timeZone: utc.timeZone, now: valid) == nil)
+        #expect(CalendarApp.newEventICS(for: valid, timeZone: utc.timeZone, now: Date(timeIntervalSinceReferenceDate: .nan)) == nil)
+        #expect(CalendarApp.newEventICS(for: valid, timeZone: utc.timeZone, now: Date(timeIntervalSinceReferenceDate: -.infinity)) == nil)
+
+        let yearZero = try #require(utc.date(from: DateComponents(era: 0, year: 1, month: 12, day: 31)))
+        let lastValidDay = try #require(utc.date(from: DateComponents(era: 1, year: 9999, month: 12, day: 31)))
+        #expect(CalendarApp.newEventICS(for: yearZero, timeZone: utc.timeZone, now: valid) == nil)
+        #expect(CalendarApp.newEventICS(for: lastValidDay, timeZone: utc.timeZone, now: valid) == nil)
+        #expect(CalendarApp.newEventICS(for: valid, timeZone: utc.timeZone, now: yearZero) == nil)
+    }
+
+    @Test func appSupportsICSVerifiesAppleAndThirdPartyHandlers() {
+        #expect(CalendarApp.appSupportsICS(.appleCalendar, icsHandlers: { [] }))
+
+        let fakeApple = CalendarApp(
+            bundleID: "com.apple.iCal",
+            url: URL(fileURLWithPath: "/Applications/FakeCalendar.app"),
+            name: "Calendar"
+        )
+        #expect(!CalendarApp.appSupportsICS(fakeApple, icsHandlers: { [fakeApple.url] }))
+
+        let thirdParty = app("com.example.fantastical")
+        #expect(CalendarApp.appSupportsICS(thirdParty, icsHandlers: { [thirdParty.url] }))
+        #expect(!CalendarApp.appSupportsICS(thirdParty, icsHandlers: { [app("com.example.other").url] }))
+    }
+
+    @Test func cleanupNewEventTemplatesRespectsAgeExtensionAndMissingDirectory() throws {
+        let missingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MencalMissingICS-\(UUID().uuidString)", isDirectory: true)
+        CalendarApp.cleanupNewEventTemplates(olderThan: nil, in: missingDir)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MencalICS-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let oldICS = tempDir.appendingPathComponent("old.ics")
+        let freshICS = tempDir.appendingPathComponent("fresh.ics")
+        let keepTXT = tempDir.appendingPathComponent("notes.txt")
+        let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
+        try Data("old".utf8).write(to: oldICS)
+        try Data("fresh".utf8).write(to: freshICS)
+        try Data("keep".utf8).write(to: keepTXT)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-120)], ofItemAtPath: oldICS.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-10)], ofItemAtPath: freshICS.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-120)], ofItemAtPath: keepTXT.path)
+
+        CalendarApp.cleanupNewEventTemplates(olderThan: 60, in: tempDir, now: now)
+        #expect(!FileManager.default.fileExists(atPath: oldICS.path))
+        #expect(FileManager.default.fileExists(atPath: freshICS.path))
+        #expect(FileManager.default.fileExists(atPath: keepTXT.path))
+
+        CalendarApp.cleanupNewEventTemplates(olderThan: nil, in: tempDir, now: now)
+        #expect(!FileManager.default.fileExists(atPath: freshICS.path))
+        #expect(FileManager.default.fileExists(atPath: keepTXT.path))
+    }
+
+    @Test func openNewEventWritesTemplateAndSchedulesCleanupOnSuccess() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MencalOpenICS-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let utc = gregorian("GMT")
+        let day = date(utc, 2026, 11, 21)
+        let openedURL = Mutex<URL?>(nil)
+        let cleanedURL = Mutex<URL?>(nil)
+        let fellBack = Mutex(false)
+
+        CalendarApp.openNewEvent(
+            for: .appleCalendar,
+            on: day,
+            timeZone: utc.timeZone,
+            directory: tempDir,
+            icsHandlers: { [] },
+            fileOpener: { url, _, done in
+                openedURL.withLock { $0 = url }
+                done(nil)
+            },
+            fallback: { _, _ in
+                fellBack.withLock { $0 = true }
+            },
+            scheduleCleanup: { url in
+                cleanedURL.withLock { $0 = url }
+            }
+        )
+
+        let fileURL = try #require(openedURL.withLock { $0 })
+        #expect(cleanedURL.withLock { $0 } == fileURL)
+        #expect(!fellBack.withLock { $0 })
+        let content = try String(contentsOf: fileURL, encoding: .utf8)
+        #expect(content.contains("DTSTART;VALUE=DATE:20261121\r\n"))
+        #expect(content.contains("DTEND;VALUE=DATE:20261122\r\n"))
+    }
+
+    @Test func openNewEventDeletesTemplateAndFallsBackOnOpenFailure() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MencalOpenICSError-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let utc = gregorian("GMT")
+        let day = date(utc, 2026, 11, 21)
+        let openedURL = Mutex<URL?>(nil)
+        let cleaned = Mutex(false)
+        let fellBack = Mutex(false)
+
+        CalendarApp.openNewEvent(
+            for: .appleCalendar,
+            on: day,
+            timeZone: utc.timeZone,
+            directory: tempDir,
+            icsHandlers: { [] },
+            fileOpener: { url, _, done in
+                openedURL.withLock { $0 = url }
+                done(Failed())
+            },
+            fallback: { _, _ in
+                fellBack.withLock { $0 = true }
+            },
+            scheduleCleanup: { _ in
+                cleaned.withLock { $0 = true }
+            }
+        )
+
+        #expect(fellBack.withLock { $0 })
+        #expect(!cleaned.withLock { $0 })
+        if let fileURL = openedURL.withLock({ $0 }) {
+            #expect(!FileManager.default.fileExists(atPath: fileURL.path))
+        }
+    }
+
+    @Test func openNewEventSkipsTemplateWhenAppCannotHandleICS() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MencalOpenICSNoHandler-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let thirdParty = app("com.example.noics")
+        let opened = Mutex(false)
+        let fellBack = Mutex(false)
+
+        CalendarApp.openNewEvent(
+            for: thirdParty,
+            on: date(gregorian("GMT"), 2026, 11, 21),
+            directory: tempDir,
+            icsHandlers: { [] },
+            fileOpener: { _, _, done in
+                opened.withLock { $0 = true }
+                done(nil)
+            },
+            fallback: { _, _ in
+                fellBack.withLock { $0 = true }
+            },
+            scheduleCleanup: { _ in }
+        )
+
+        #expect(!opened.withLock { $0 })
+        #expect(fellBack.withLock { $0 })
+        #expect(!FileManager.default.fileExists(atPath: tempDir.path))
+    }
+
+    @Test func newEventTitleReflectsTodayAndOtherDays() {
+        var calendar = gregorian("GMT")
+        calendar.locale = Locale(identifier: "en_US")
+        let today = date(calendar, 2026, 11, 21)
+        let otherDay = date(calendar, 2026, 11, 25)
+        #expect(CalendarApp.appleCalendar.newEventTitle(for: today, today: today, calendar: calendar) == "New Event Today…")
+        let otherTitle = CalendarApp.appleCalendar.newEventTitle(for: otherDay, today: today, calendar: calendar)
+        #expect(otherTitle.hasPrefix("New Event on "))
+        #expect(otherTitle.hasSuffix("…"))
     }
 
     // MARK: - Opening, with fallbacks

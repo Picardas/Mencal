@@ -11,6 +11,7 @@ struct CalendarMenuView: View {
     @Environment(\.showDayEvents) private var showDayEvents
     @Environment(\.dismissMenu) private var dismissMenu
     @Environment(\.openDay) private var openDay
+    @Environment(\.newEventOnDay) private var newEventOnDay
     @Environment(CalendarGestures.self) private var gestures
     @Environment(CalendarKeyBridge.self) private var keyBridge: CalendarKeyBridge?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -268,6 +269,9 @@ struct CalendarMenuView: View {
         case .openSelected:
             dismissMenu()
             openDay(selectedDay)
+        case .newEventSelected:
+            dismissMenu()
+            newEventOnDay(selectedDay)
         case .dismiss:
             dismissMenu()
         }

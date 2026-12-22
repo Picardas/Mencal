@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // registered defaults (registration reaches every defaults suite the tests make).
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         #endif
+        Task.detached(priority: .utility) { CalendarApp.cleanupNewEventTemplates() }
         UserDefaults.standard.register(defaults: PrefDefault.registration)
         // Nothing to save, so logout and restart needn't wait for Mencal.
         // (Xcode doesn't emit the Info.plist key for this, so it's set here.)
