@@ -16,7 +16,16 @@
 ## Day Agenda
 
 - **Event rows:** Selected-day events render as native `NSMenuItem` rows with tail-truncated title, time, optional location, a calendar-color bar, and a neutral highlight that keeps the bar vivid. Declined invitations and canceled events are hidden.
-- **Badges & Join links:** Pill badges mark **Now**, **Tentative**, and **Pending** events. Allowlisted meeting links (`https`, `zoommtg`, `facetime`, `facetime-audio`) surface a one-click **Join** button.
+- **Badges & Join links:** Pill badges mark **Now**, **Tentative**, and **Pending** events. Allowlisted meeting links surface a one-click **Join** button for 7 providers:
+  - **Zoom:** `zoom.us`, `zoom.com`, `zoomgov.com`, `zoommtg://`
+  - **Google Meet:** `meet.google.com`
+  - **Microsoft Teams:** `teams.microsoft.com`, `teams.live.com`, `teams.microsoft.us`
+  - **Webex:** `webex.com`
+  - **FaceTime:** `facetime.apple.com/join…`, `facetime://`, `facetime-audio://`
+  - **WhatsApp:** `call.whatsapp.com`
+  - **Discord:** `discord.com/events/…`, `discord.com/channels/…`, `discord.com/invite/…`, `discord.gg/…`
+
+  `https://` links open through macOS / your default browser (which hands off to desktop apps via Universal Links when installed, or joins in the browser), while `zoommtg://`, `facetime://`, and `facetime-audio://` open their pinned macOS apps directly.
 - **Accessibility:** With *Differentiate without color* enabled, today's rows append the calendar name to the time line, while **Upcoming** rows expand slightly (`38 pt` vs `28 pt`) to add a dedicated second line naming the calendar.
 - **Folding & caps:** Finished events collapse into an inline *earlier events* section (staying expanded while open). Up to 8 upcoming events appear inline on today's agenda (fewer on short screens so footer items stay visible), with remaining events in a lazy *more events* submenu; days over 100 all-day or 100 timed events link to your calendar app.
 - **Upcoming week (automatic):** In **Settings › Calendar**, *Agenda › Upcoming week (automatic)* adds a collapsible **Upcoming** section pulling all events up to 7 days ahead when viewing today with at most 2 events left, showing them inline and scrolling smoothly inside the menu whenever they exceed the remaining screen height so footer items stay visible. Multi-day events are listed once, on their first visible day.

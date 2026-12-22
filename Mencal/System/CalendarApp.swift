@@ -43,6 +43,14 @@ nonisolated struct CalendarApp: Identifiable, Equatable, Sendable {
         return isProtectedResolvedSystemAppURL(resolved, appName: appName)
     }
 
+    /// Whether `url` resolves to a protected system app under `/System/Library/CoreServices` on
+    /// the Signed System Volume rather than a writable path or another app claiming its identifier.
+    nonisolated static func isProtectedCoreServicesAppURL(_ url: URL, appName: String) -> Bool {
+        guard url.isFileURL else { return false }
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+        return resolved.pathComponents.map { $0.lowercased() } == ["/", "system", "library", "coreservices", appName.lowercased()]
+    }
+
     private nonisolated static func isProtectedResolvedSystemAppURL(_ resolved: URL, appName: String) -> Bool {
         resolved.pathComponents.map { $0.lowercased() } == ["/", "system", "applications", appName.lowercased()]
     }
@@ -521,21 +529,60 @@ enum MeetingLinkOpener {
 
     private nonisolated static let log = Logger(category: "MeetingLink")
     private static let faceTimeURL = URL(fileURLWithPath: "/System/Applications/FaceTime.app")
+    private static let faceTimeAudioURL = URL(fileURLWithPath: "/System/Library/CoreServices/MacInCallService.app")
     private static let zoomBundleID = "us.zoom.xos"
 
+    private static func isProtectedFaceTimeAudioAppURL(_ resolved: URL) -> Bool {
+        CalendarApp.isProtectedCoreServicesAppURL(resolved, appName: "MacInCallService.app")
+            || CalendarApp.isProtectedSystemAppURL(resolved, appName: "FaceTime.app")
+            || CalendarApp.isProtectedSystemAppURL(resolved, appName: "Phone.app")
+    }
+
+    /// Resolves the SSV-protected handler for `facetime-audio:` URLs. Prefers the system's
+    /// registered handler when it lives on the Signed System Volume (macOS 27 routes
+    /// `facetime-audio:` to `/System/Library/CoreServices/MacInCallService.app` rather than
+    /// `FaceTime.app`), otherwise falls back to SSV-verified `MacInCallService.app` if present.
+    static func faceTimeAudioApplicationURL(
+        for url: URL,
+        systemHandler: (URL) -> URL? = { NSWorkspace.shared.urlForApplication(toOpen: $0) },
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> URL? {
+        if let handler = systemHandler(url) {
+            let resolved = handler.resolvingSymlinksInPath().standardizedFileURL
+            if isProtectedFaceTimeAudioAppURL(resolved) {
+                return resolved
+            }
+        }
+        let fallback = faceTimeAudioURL.resolvingSymlinksInPath().standardizedFileURL
+        guard CalendarApp.isProtectedCoreServicesAppURL(fallback, appName: "MacInCallService.app"),
+              fileExists(fallback.path)
+        else { return nil }
+        return fallback
+    }
+
     /// `NSWorkspace`'s pinned URL opener used outside tests.
-    /// Pins `facetime`/`facetime-audio` to SSV-verified FaceTime.app and `zoommtg` to `us.zoom.xos`.
+    /// Pins `facetime` to SSV-verified `FaceTime.app`, `facetime-audio` to the SSV-verified macOS
+    /// audio-calling handler (`MacInCallService.app` / `FaceTime.app` / `Phone.app`), and `zoommtg`
+    /// to `us.zoom.xos`.
     static let workspaceOpener: Opener = { url, done in
         let scheme = url.scheme?.lowercased()
         let configuration = NSWorkspace.OpenConfiguration()
         switch scheme {
-        case "facetime", "facetime-audio":
+        case "facetime":
             let resolved = faceTimeURL.resolvingSymlinksInPath().standardizedFileURL
             guard CalendarApp.isProtectedSystemAppURL(resolved, appName: "FaceTime.app") else {
                 done(NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError))
                 return
             }
             NSWorkspace.shared.open([url], withApplicationAt: resolved, configuration: configuration) { _, error in
+                done(error)
+            }
+        case "facetime-audio":
+            guard let appURL = faceTimeAudioApplicationURL(for: url) else {
+                done(NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError))
+                return
+            }
+            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: configuration) { _, error in
                 done(error)
             }
         case "zoommtg":

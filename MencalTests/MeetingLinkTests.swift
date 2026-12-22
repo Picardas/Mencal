@@ -27,6 +27,14 @@ import Testing
         "facetime://+1-555-123-4567",
         "facetime-audio://alice@example.com",
         "facetime://+15551234567/",
+        "https://call.whatsapp.com/video/AbCdEf123456",
+        "https://call.whatsapp.com/voice/AbCdEf123456",
+        "https://call.whatsapp.com/AbCdEf123456",
+        "https://discord.com/events/123456789012345678/987654321098765432",
+        "https://discord.com/events/123456789012345678/987654321098765432/111222333444555666",
+        "https://discord.com/channels/123456789012345678/222333444555666777",
+        "https://discord.com/invite/swift-community",
+        "https://discord.gg/AbCdEf123",
     ])
     func allowsSupportedMeetingURLs(raw: String) throws {
         let url = try #require(URL(string: raw))
@@ -112,6 +120,28 @@ import Testing
         "facetime://1234567890123456",
         "facetime://alice@localhost",
         "facetime://alice@ex_ample.com",
+        "https://call.whatsapp.com/",
+        "https://call.whatsapp.com/video/../settings",
+        "https://call.whatsapp.com/%2e%2e/settings",
+        "https://sub.call.whatsapp.com/video/abc",
+        "https://wa.me/15551234567",
+        "https://whatsapp.com/video/abc",
+        "https://discord.com/",
+        "https://discord.com/blog/announcement",
+        "https://discord.com/events/123456789012345678",
+        "https://discord.com/events/123456789012345678//987654321098765432",
+        "https://discord.com/events/abc/def",
+        "https://discord.com/events/123456789012345678/../settings",
+        "https://discord.com/channels/@me/123456789012345678",
+        "https://discord.com/channels/123456789012345678/222333444555666777/999888777666555444",
+        "https://discord.com/invite/",
+        "https://discord.com/invite/a/b",
+        "https://discord.com/invite/abc%2Fdef",
+        "https://discord.gg/",
+        "https://discord.gg/abc/def",
+        "https://discord.gg/..",
+        "https://sub.discord.com/events/123456789012345678/987654321098765432",
+        "https://sub.discord.gg/AbCdEf123",
     ])
     func rejectsUnsafeOrUntrustedURLs(raw: String) {
         if let url = URL(string: raw) {
@@ -241,6 +271,13 @@ import Testing
             ("https://facetime.apple.com/join/abc", "FaceTime"),
             ("facetime://alice@example.com", "FaceTime"),
             ("facetime-audio://+15551234567", "FaceTime"),
+            ("https://call.whatsapp.com/video/AbCdEf123456", "WhatsApp"),
+            ("https://call.whatsapp.com/voice/AbCdEf123456", "WhatsApp"),
+            ("https://call.whatsapp.com/AbCdEf123456", "WhatsApp"),
+            ("https://discord.com/events/123456789012345678/987654321098765432", "Discord"),
+            ("https://discord.com/channels/123456789012345678/222333444555666777", "Discord"),
+            ("https://discord.com/invite/swift-community", "Discord"),
+            ("https://discord.gg/AbCdEf123", "Discord"),
         ]
         for (raw, expected) in supported {
             let url = try #require(URL(string: raw))
@@ -266,6 +303,10 @@ import Testing
             "https://fake.facetime.apple.com/join/abc",
             "https://example.com/meeting",
             "mailto:alice@example.com",
+            "https://discord.com/blog/test",
+            "https://call.whatsapp.com/",
+            "https://wa.me/123",
+            "https://discord.gg/",
         ]
         for raw in unsupported {
             let url = try #require(URL(string: raw))

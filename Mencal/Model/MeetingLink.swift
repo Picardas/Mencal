@@ -109,6 +109,14 @@ nonisolated enum MeetingLink {
             if host == "facetime.apple.com" {
                 return "FaceTime"
             }
+            if host == "call.whatsapp.com",
+               isAllowedWhatsAppPath(path: components.path, percentEncodedPath: components.percentEncodedPath) {
+                return "WhatsApp"
+            }
+            if (host == "discord.com" && isAllowedDiscordPath(percentEncodedPath: components.percentEncodedPath))
+                || (host == "discord.gg" && isAllowedDiscordGGPath(percentEncodedPath: components.percentEncodedPath)) {
+                return "Discord"
+            }
             return nil
         default:
             return nil
@@ -255,7 +263,73 @@ nonisolated enum MeetingLink {
             guard percentEncodedPath == "/join" || percentEncodedPath.hasPrefix("/join/") else { return false }
             return !hasDotSegments(percentEncodedPath)
         }
+        if host == "call.whatsapp.com" {
+            return isAllowedWhatsAppPath(path: path, percentEncodedPath: percentEncodedPath)
+        }
+        if host == "discord.com" {
+            return isAllowedDiscordPath(percentEncodedPath: percentEncodedPath)
+        }
+        if host == "discord.gg" {
+            return isAllowedDiscordGGPath(percentEncodedPath: percentEncodedPath)
+        }
         return false
+    }
+
+    private static func isAllowedWhatsAppPath(path: String, percentEncodedPath: String) -> Bool {
+        !path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).isEmpty && !hasDotSegments(percentEncodedPath)
+    }
+
+    private static func pathSegments(_ percentEncodedPath: String) -> [Substring]? {
+        guard !hasDotSegments(percentEncodedPath),
+              percentEncodedPath.hasPrefix("/")
+        else { return nil }
+        var body = percentEncodedPath.dropFirst()
+        if body.hasSuffix("/") {
+            body = body.dropLast()
+        }
+        guard !body.isEmpty else { return nil }
+        let segments = body.split(separator: "/", omittingEmptySubsequences: false)
+        guard segments.allSatisfy({ !$0.isEmpty }) else { return nil }
+        return segments
+    }
+
+    private static func isDiscordSnowflake(_ segment: Substring) -> Bool {
+        (1...30).contains(segment.utf8.count)
+            && segment.utf8.allSatisfy { (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }
+    }
+
+    private static func isDiscordInviteCode(_ segment: Substring) -> Bool {
+        (1...64).contains(segment.utf8.count)
+            && segment.utf8.allSatisfy { byte in
+                (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte)
+                    || (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte)
+                    || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
+                    || byte == UInt8(ascii: "-")
+                    || byte == UInt8(ascii: "_")
+            }
+    }
+
+    private static func isAllowedDiscordPath(percentEncodedPath: String) -> Bool {
+        guard let segments = pathSegments(percentEncodedPath) else { return false }
+        switch segments[0] {
+        case "events":
+            return (segments.count == 3 || segments.count == 4)
+                && segments[1...].allSatisfy(isDiscordSnowflake)
+        case "channels":
+            return segments.count == 3
+                && isDiscordSnowflake(segments[1])
+                && isDiscordSnowflake(segments[2])
+        case "invite":
+            return segments.count == 2
+                && isDiscordInviteCode(segments[1])
+        default:
+            return false
+        }
+    }
+
+    private static func isAllowedDiscordGGPath(percentEncodedPath: String) -> Bool {
+        guard let segments = pathSegments(percentEncodedPath) else { return false }
+        return segments.count == 1 && isDiscordInviteCode(segments[0])
     }
 
     private static func hasDotSegments(_ percentEncodedPath: String) -> Bool {

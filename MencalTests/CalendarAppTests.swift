@@ -48,6 +48,84 @@ import Testing
         #expect(!CalendarApp.isProtectedAppleCalendarURL(symlinkApp))
     }
 
+    @Test(arguments: [
+        "/System/Library/CoreServices/MacInCallService.app",
+        "/system/library/coreservices/macincallservice.app/",
+        "/System/Library/CoreServices/../CoreServices/MacInCallService.app",
+    ])
+    func acceptsProtectedCoreServicesAppPaths(path: String) {
+        #expect(CalendarApp.isProtectedCoreServicesAppURL(URL(fileURLWithPath: path), appName: "MacInCallService.app"))
+    }
+
+    @Test(arguments: [
+        "/System/Volumes/Data/System/Library/CoreServices/MacInCallService.app",
+        "/System/Applications/FaceTime.app",
+        "/Applications/MacInCallService.app",
+    ])
+    func rejectsUnprotectedCoreServicesAppPaths(path: String) {
+        #expect(!CalendarApp.isProtectedCoreServicesAppURL(URL(fileURLWithPath: path), appName: "MacInCallService.app"))
+    }
+
+    @Test func rejectsNonFileAndSymlinkedCoreServicesAppURLs() throws {
+        #expect(!CalendarApp.isProtectedCoreServicesAppURL(
+            try #require(URL(string: "https://example.com/System/Library/CoreServices/MacInCallService.app")),
+            appName: "MacInCallService.app"
+        ))
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MencalCoreServicesSSV-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let targetApp = tempDir.appendingPathComponent("FakeCall.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: targetApp, withIntermediateDirectories: true)
+        let symlinkApp = tempDir.appendingPathComponent("MacInCallService.app", isDirectory: false)
+        try FileManager.default.createSymbolicLink(at: symlinkApp, withDestinationURL: targetApp)
+        #expect(!CalendarApp.isProtectedCoreServicesAppURL(symlinkApp, appName: "MacInCallService.app"))
+    }
+
+    @Test(arguments: [
+        "/System/Library/CoreServices/MacInCallService.app",
+        "/System/Applications/FaceTime.app",
+        "/System/Applications/Phone.app",
+    ])
+    func faceTimeAudioAcceptsProtectedSystemHandlers(path: String) throws {
+        let link = try #require(URL(string: "facetime-audio://user@example.com"))
+        let expected = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+        let resolved = MeetingLinkOpener.faceTimeAudioApplicationURL(
+            for: link,
+            systemHandler: { _ in URL(fileURLWithPath: path) },
+            fileExists: { _ in false }
+        )
+        #expect(resolved == expected)
+    }
+
+    @Test func faceTimeAudioRejectsUntrustedHandlerAndFallsBackSafely() throws {
+        let link = try #require(URL(string: "facetime-audio://user@example.com"))
+        let fallbackPath = URL(fileURLWithPath: "/System/Library/CoreServices/MacInCallService.app")
+            .resolvingSymlinksInPath().standardizedFileURL
+
+        let withFallback = MeetingLinkOpener.faceTimeAudioApplicationURL(
+            for: link,
+            systemHandler: { _ in URL(fileURLWithPath: "/Applications/FakeCall.app") },
+            fileExists: { $0 == fallbackPath.path }
+        )
+        #expect(withFallback == fallbackPath)
+
+        let withoutFallback = MeetingLinkOpener.faceTimeAudioApplicationURL(
+            for: link,
+            systemHandler: { _ in URL(fileURLWithPath: "/Applications/FakeCall.app") },
+            fileExists: { _ in false }
+        )
+        #expect(withoutFallback == nil)
+
+        let noHandlerNoFallback = MeetingLinkOpener.faceTimeAudioApplicationURL(
+            for: link,
+            systemHandler: { _ in nil },
+            fileExists: { _ in false }
+        )
+        #expect(noHandlerNoFallback == nil)
+    }
+
     @Test func onlyCalendarAppsAreOffered() {
         // Calendar's import helper also opens calendar files, but isn't a
         // calendar app.
